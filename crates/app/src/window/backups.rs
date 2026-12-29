@@ -29,7 +29,7 @@ impl Panel {
         super::show_tile(ui, l, |ui| {
             ui.set_width(ui.available_width());
             ui.label("Settings backup");
-            ui.label(RichText::new("Saves a copy of everything you set in Breakerbox, so you can go back to it later.").color(l.dim));
+            ui.label(RichText::new("Saves a copy of everything you set in Breakerbox, so you can go back later.").color(l.dim));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if primary(ui, l, "Back up now").on_hover_text("Soundboard sounds and pictures you picked stay where they are. They aren't copied.").clicked() {

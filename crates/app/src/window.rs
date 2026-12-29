@@ -820,12 +820,30 @@ impl Panel {
         self.profiles.all = crate::profiles::Profiles::load(&self.dir);
         self.profiles_changed();
         self.camera_effects = self.cams.effects();
-        (self.lights, self.keys_lights, self.edit, self.edit_sent) = (None, None, None, None);
-        (self.mouse_dpi, self.mouse_speeds, self.remaps_wanted, self.card_steady) = (None, None, None, None);
-        self.mouse_jobs.clear();
-        self.name_edits.clear();
-        self.camera_set.clear();
-        self.remaps_read = false;
+        // What is being worked on and isn't saved yet is only let go of where it was what changed.
+        let areas = crate::hands::turned_areas();
+        let changed = |area: &str| areas.iter().any(|has| has == area);
+        if changed("cooling.json") {
+            (self.lights, self.keys_lights) = (None, None);
+            self.name_edits.clear();
+        }
+        if changed("card-fans.json") {
+            self.card_steady = None;
+        }
+        if changed("mouse.json") {
+            self.mouse_dpi = None;
+        }
+        if changed("mouse-memory") {
+            self.mouse_speeds = None;
+            self.mouse_jobs.clear();
+        }
+        if changed("camera-settings.json") {
+            self.camera_set.clear();
+        }
+        if changed("key-remaps") {
+            self.remaps_wanted = None;
+            self.remaps_read = false;
+        }
         self.starts_with_windows = std::env::current_exe().is_ok_and(|exe| self.autostart.is_on(&exe));
         self.backups = backups::Backups::default();
         if let Reply::Cooling(cooling) = self.engine.ask(Request::Cooling)
@@ -833,7 +851,18 @@ impl Panel {
         {
             self.cooling = cooling;
         }
+        self.editor_goes_on();
         self.refreshed = None;
+    }
+
+    /// The preset open in the editor stays open after an undo: as it is
+    /// now, if it was what changed. Closed only when it isn't there any more.
+    fn editor_goes_on(&mut self) {
+        let Some(id) = self.edit.as_ref().map(|preset| preset.id) else { return };
+        let now = self.cooling.presets.iter().find(|preset| preset.id == id);
+        if now != self.edit_sent.as_ref() {
+            self.edit_preset(id);
+        }
     }
 
     /// Stops or starts iCUE's service. Windows asks the user first, so
@@ -848,7 +877,7 @@ impl Panel {
         std::thread::spawn(move || {
             let asked = std::env::current_exe()
                 .and_then(|exe| breakerbox_install::run_elevated(&exe, if stop { "--icue-service stop" } else { "--icue-service start" }))
-                .map_err(|err| format!("Windows didn't allow it: {err}."))
+                .map_err(|err| format!("Windows didn't allow this: {err}."))
                 .and_then(|code| if code == 0 { Ok(()) } else { Err(format!("iCUE's service couldn't be {}.", if stop { "stopped" } else { "started" })) });
             let _ = done.send(asked);
         });
@@ -1071,7 +1100,7 @@ impl Panel {
             }
         }
         let Some(mut preset) = self.edit.take() else {
-            ui.label(RichText::new("Pick a preset to edit, or make a new one. Then choose it on any fan above.").color(l.dim));
+            ui.label(RichText::new("Pick a preset to edit, or make a new one. Then choose the preset on any fan above.").color(l.dim));
             return;
         };
         let mut deleted = false;
@@ -1177,7 +1206,7 @@ impl Panel {
             }
             let has_it = match users {
                 0 => "No fan uses this preset yet.".to_string(),
-                1 => "1 fan uses this preset. It would go back to a steady speed.".to_string(),
+                1 => "1 fan uses this preset. That fan would go back to a steady speed.".to_string(),
                 more => format!("{more} fans use this preset. They would go back to a steady speed."),
             };
             ui.label(RichText::new(has_it).color(l.dim));
@@ -1763,12 +1792,12 @@ impl Panel {
                         ui.horizontal(|ui| {
                             let lit = self.cooling.showing.as_deref() == Some(fan.serial.as_str());
                             let by_light = ui.add_enabled(in_charge, egui::Button::new(if lit { "Stop" } else { "Flash lights" }));
-                            if by_light.on_hover_text("Lights only this fan, so you can see which one it is.").clicked() {
+                            if by_light.on_hover_text("Lights only this fan, so you can see where the fan is.").clicked() {
                                 self.ask_cooling(Request::CoolingShow { serial: (!lit).then(|| fan.serial.clone()) });
                             }
                             let spun = self.cooling.spinning.as_deref() == Some(fan.serial.as_str());
                             let by_speed = ui.add_enabled(in_charge, egui::Button::new(if spun { "Stop" } else { "Spin up" }));
-                            if by_speed.on_hover_text("Runs this fan at full speed and slows the others, so you can hear which one it is. Stops after 45 seconds.").clicked() {
+                            if by_speed.on_hover_text("Runs this fan at full speed and slows the others, so you can hear where the fan is. Stops after 45 seconds.").clicked() {
                                 self.ask_cooling(Request::CoolingSpin { serial: (!spun).then(|| fan.serial.clone()) });
                             }
                         });
@@ -2334,14 +2363,14 @@ impl Panel {
                                 let lit = showing.as_deref() == Some(fan.serial.as_str());
                                 if !nzxt {
                                     let by_light = ui.add_enabled(in_charge, egui::Button::new(if lit { "Stop" } else { "Flash lights" }));
-                                    if by_light.on_hover_text("Lights only this one, so you can see which it is.").clicked() {
+                                    if by_light.on_hover_text("Lights only the pump, so you can see where the pump is.").clicked() {
                                         self.ask_cooling(Request::CoolingShow { serial: (!lit).then(|| fan.serial.clone()) });
                                     }
                                 }
                                 if !fan.pump {
                                     let spun = self.cooling.spinning.as_deref() == Some(fan.serial.as_str());
                                     let by_speed = ui.add_enabled(in_charge, egui::Button::new(if spun { "Stop" } else { "Spin up" }));
-                                    if by_speed.on_hover_text("Runs this fan at full speed and slows the others, so you can hear which one it is. Stops after 45 seconds.").clicked() {
+                                    if by_speed.on_hover_text("Runs this fan at full speed and slows the others, so you can hear where the fan is. Stops after 45 seconds.").clicked() {
                                         self.ask_cooling(Request::CoolingSpin { serial: (!spun).then(|| fan.serial.clone()) });
                                     }
                                 }
@@ -2854,7 +2883,7 @@ impl Panel {
                     ui.label(RichText::new(format!("Your microphone has skipped {} time{} since Breakerbox started.", now.mic_breaks, if now.mic_breaks == 1 { "" } else { "s" })).color(l.dim)).on_hover_text("This happens when the PC is too busy to keep up. A few skips when an app starts or stops using the microphone are normal.");
                 }
                 tick_box(ui, &mut set.hear_self, "Hear yourself");
-                tick_box(ui, &mut set.guard, "Use as Windows' default microphone").on_hover_text("Apps that use Windows' default microphone get this one. Your real microphone shows as \"Unfiltered mic\" in other apps, so you don't pick it by mistake. Both go back to normal when you turn this or Breakerbox off.");
+                tick_box(ui, &mut set.guard, "Use as Windows' default microphone").on_hover_text("Apps that use Windows' default microphone get this one. Your real microphone shows as \"Unfiltered mic\" in other apps, so you don't pick the wrong one by mistake. Both go back to normal when you turn this or Breakerbox off.");
                 match crate::guard::says(&now.on_raw, "unfiltered mic", &set.mic_shown()) {
                     Some(says) => ui.label(RichText::new(says).color(l.second)),
                     None => ui.label(RichText::new(format!("In Discord, OBS and games, pick \"{}\" as the microphone.", set.mic_shown())).color(l.dim)),
@@ -3121,7 +3150,7 @@ impl Panel {
                 });
             }
             Some((key, None)) => {
-                ui.label(RichText::new(format!("{} can't be changed. It's built into the keyboard.", full_name(key))).color(l.dim));
+                ui.label(RichText::new(format!("{} is built into the keyboard and can't be changed.", full_name(key))).color(l.dim));
             }
             None => {
                 ui.label(RichText::new("Click a key to change what it does.").color(l.dim));
@@ -3535,7 +3564,7 @@ impl Panel {
                 ui.spacing_mut().slider_width = 260.0;
                 ui.add(egui::Slider::new(&mut now.speed, 1..=20).text("Pointer speed"));
                 ui.add(egui::Slider::new(&mut now.lines, 1..=20).text("Lines per scroll"));
-                tick_box(ui, &mut now.precision, "Enhance pointer precision").on_hover_text("The pointer goes further the faster you move. Most people turn it off for games.");
+                tick_box(ui, &mut now.precision, "Enhance pointer precision").on_hover_text("The pointer goes further the faster you move. Most people turn this off for games.");
                 tick_box(ui, &mut now.swapped, "Swap left and right buttons");
                 if ui.input(|input| input.pointer.any_down()) {
                     ui.data_mut(|data| data.insert_temp(held, now));
@@ -3870,7 +3899,7 @@ impl Panel {
         };
         ui.label(RichText::new(says).color(l.dim));
         if effects.offered {
-            tick_box(ui, &mut effects.guard, "Rename your real camera").on_hover_text("Your real camera shows as \"Unfiltered camera\" in other apps, so you don't pick it by mistake. Its name comes back when you turn this or Breakerbox off.");
+            tick_box(ui, &mut effects.guard, "Rename your real camera").on_hover_text("Your real camera shows as \"Unfiltered camera\" in other apps, so you don't pick the wrong one by mistake. The name comes back when you turn this or Breakerbox off.");
             if let Some(says) = crate::guard::says(&crate::guard::on_raw_camera(), "unfiltered camera", "Breakerbox Camera") {
                 ui.label(RichText::new(says).color(l.second));
             }
@@ -4747,7 +4776,7 @@ impl Panel {
                         crate::changes::said("saved-looks", serde_json::json!({ &name: before }), serde_json::json!({ &name: self.theme }));
                         format!("Saved as \"{name}\".")
                     }
-                    Err(err) => format!("Couldn't save it: {err}."),
+                    Err(err) => format!("That look couldn't be saved: {err}."),
                 };
             }
         });
@@ -5526,8 +5555,8 @@ fn custom_color(ui: &mut egui::Ui, l: &Look, lights: &mut Lighting, key: &str) {
 fn mat_says(mat: &StripLights, on: bool) -> String {
     match &mat.state {
         MemoryState::Off if on => "Switching on…".to_string(),
-        MemoryState::Off => "Left as it is.".to_string(),
-        MemoryState::InCharge => "Keeps this color until it is unplugged.".to_string(),
+        MemoryState::Off => "Not controlled by Breakerbox.".to_string(),
+        MemoryState::InCharge => "Keeps this color until the mat is unplugged.".to_string(),
         MemoryState::HeldBy(app) => paused_says(app),
         MemoryState::NotFound => "The mat isn't connected.".to_string(),
         MemoryState::Problem(why) => format!("Couldn't reach the mat: {why}"),
@@ -6702,7 +6731,7 @@ mod tests {
         }
         panel.keys_picked = [122u8].into_iter().collect();
         let texts = drawn(&mut panel, &ctx, (1180.0, 900.0));
-        assert!(texts.iter().any(|text| text == "Fn can't be changed. It's built into the keyboard."), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Fn is built into the keyboard and can't be changed."), "{texts:?}");
         panel.remaps_saved = Err("Windows has key remaps from another program that Breakerbox Hub can't read. They are left as they are.".into());
         let texts = drawn(&mut panel, &ctx, (1180.0, 900.0));
         assert!(!texts.iter().any(|text| text == "Apply") && texts.iter().any(|text| text.starts_with("Windows has key remaps from another program")), "{texts:?}");
@@ -6950,7 +6979,7 @@ mod tests {
         assert!(!texts.iter().any(|text| text == "Mouse mat"), "no mat, no switch: {texts:?}");
         panel.cooling.mat = Some(StripLights { state: MemoryState::InCharge });
         let texts = drawn(&mut panel, &ctx, (1180.0, 1000.0));
-        for wanted in ["Mouse mat", "Keeps this color until it is unplugged."] {
+        for wanted in ["Mouse mat", "Keeps this color until the mat is unplugged."] {
             assert!(texts.iter().any(|text| text == wanted), "no {wanted:?}: {texts:?}");
         }
     }
@@ -7385,6 +7414,26 @@ mod tests {
         assert!(!texts.iter().any(|text| text == "Set speed"), "the old button is still there");
         assert_eq!(goes_by(&[FanRule { follows: Follows::Coolant, points: Vec::new(), steps: false }, FanRule { follows: Follows::Fixed(35), points: Vec::new(), steps: false }]), "Follows the coolant, or 35 % if that is more");
         assert_eq!(goes_by(&[FanRule { follows: Follows::Cpu, points: Vec::new(), steps: false }]), "Follows the processor");
+    }
+
+    #[test]
+    fn an_undo_leaves_the_preset_being_edited_open() {
+        let mut panel = panel("undo-editor", Section::Cooling);
+        let id = panel.cooling.presets[0].id;
+        panel.edit_preset(id);
+        // Something else was undone: what is being drawn stays as it is.
+        panel.edit.as_mut().unwrap().name = "Half typed".into();
+        panel.editor_goes_on();
+        assert_eq!(panel.edit.as_ref().map(|preset| preset.name.as_str()), Some("Half typed"));
+        // The curve itself was undone: still open, with the curve as it is now.
+        panel.cooling.presets[0].rules[0].points = vec![(20.0, 20), (60.0, 90)];
+        panel.editor_goes_on();
+        assert_eq!(panel.edit, Some(panel.cooling.presets[0].clone()));
+        assert_eq!(panel.edit_sent, panel.edit, "it would be saved over the undo");
+        // Only a preset that is gone closes it.
+        panel.cooling.presets.retain(|preset| preset.id != id);
+        panel.editor_goes_on();
+        assert!(panel.edit.is_none());
     }
 
     #[test]

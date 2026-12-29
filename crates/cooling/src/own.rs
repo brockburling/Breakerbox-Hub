@@ -32,7 +32,7 @@ pub enum Beat {
     Fade,
     /// Two quick beats and a rest.
     Heartbeat,
-    /// Bright at the front, fading behind it.
+    /// Bright at the front, fading behind.
     Trail,
     /// Lights coming up here and there and going again.
     Twinkle,

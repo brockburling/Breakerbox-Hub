@@ -281,9 +281,9 @@ fn sound_check(ui: &mut egui::Ui, l: &Look, now: &Now, checks: &mut Vec<Check>) 
     } else if now.check_recording {
         format!("Recording: {:.0} of {CHECK_SECONDS:.0} s", now.check_seconds)
     } else if now.check_playing {
-        "Playing on repeat, through your effects. Only you hear it.".to_string()
+        "Playing on repeat, through your effects. Only you can hear this.".to_string()
     } else if now.check_seconds > 0.2 {
-        format!("{:.0} s recorded. Play it and change the effects while you listen.", now.check_seconds)
+        format!("{:.0} s recorded. Press play and change the effects while you listen.", now.check_seconds)
     } else {
         "Record a few words, then play them back through your effects.".to_string()
     };
@@ -609,7 +609,7 @@ fn customize(ui: &mut egui::Ui, l: &Look, effect: &mut Effect, live: &Live, redu
         }
         What::Gate { threshold_db, hold_ms, release_ms, ahead_ms } => {
             // Set from the room itself: just above the loudest the room gets with nobody talking.
-            if let Some(heard) = listen(ui, l, "gate", live, 3.0, "Set it for my room", "Stay quiet…") {
+            if let Some(heard) = listen(ui, l, "gate", live, 3.0, "Set for my room", "Stay quiet…") {
                 *threshold_db = heard.last().map_or(-45.0, |loudest| (loudest + 6.0).clamp(-70.0, -20.0).round());
                 (*hold_ms, *release_ms) = (200.0, 150.0);
             }
@@ -625,7 +625,7 @@ fn customize(ui: &mut egui::Ui, l: &Look, effect: &mut Effect, live: &Live, redu
             }
             let line = place(*threshold_db);
             ui.painter().line_segment([pos2(line, bar.top() - 3.0), pos2(line, bar.bottom() + 3.0)], Stroke::new(2.0_f32, l.second));
-            let says = if !working { "Turn on this effect and your microphone to see it work." } else if open { "Open: your voice is going through." } else { "Closed: nothing is getting through right now." };
+            let says = if !working { "Turn on this effect and your microphone to see a preview." } else if open { "Open: your voice is going through." } else { "Closed: nothing is getting through right now." };
             ui.label(RichText::new(says).color(if working && open { l.accent } else { l.dim }));
             setting(ui, l, "Threshold", threshold_db, -80.0..=-10.0, db, false);
             ui.label(RichText::new("Stay quiet and set the line just above the bar. Only sounds louder than the line get through.").color(l.dim));
@@ -759,7 +759,7 @@ fn customize(ui: &mut egui::Ui, l: &Look, effect: &mut Effect, live: &Live, redu
         }
         What::Compressor { threshold_db, ratio, attack_ms, release_ms, makeup_db } => {
             // Set from the voice itself: the threshold a little under how loud it gets, and make-up to match.
-            if let Some(heard) = listen(ui, l, "compressor", live, 5.0, "Set it for my voice", "Talk as you normally would…") {
+            if let Some(heard) = listen(ui, l, "compressor", live, 5.0, "Set for my voice", "Talk as you normally would…") {
                 match heard.get(heard.len() * 9 / 10) {
                     Some(loud) => {
                         *threshold_db = (loud - 10.0).clamp(-45.0, -6.0).round();

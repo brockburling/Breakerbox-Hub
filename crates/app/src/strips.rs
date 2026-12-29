@@ -52,7 +52,7 @@ impl<W: Wire> Port for Usb<W> {
         }
         match self.0.answer() {
             // Back again: what it was sent meanwhile may be lost, so it all starts afresh, once.
-            Ok(_) if self.1.swap(false, Relaxed) => Err("It is answering again.".to_string()),
+            Ok(_) if self.1.swap(false, Relaxed) => Err("The strip controller is answering again.".to_string()),
             Ok(answer) => Ok(answer),
             Err(TransportError::NoAnswer) => {
                 self.1.store(true, Relaxed);

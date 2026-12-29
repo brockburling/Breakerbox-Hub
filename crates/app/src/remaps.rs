@@ -101,7 +101,7 @@ pub fn ask(remaps: &[Remap]) -> Result<(), String> {
         return store(remaps).map_err(|err| format!("Couldn't be saved: {err}."));
     }
     let arguments = format!("--key-remaps {}", told(remaps));
-    let code = std::env::current_exe().and_then(|exe| breakerbox_install::run_elevated(&exe, &arguments)).map_err(|err| format!("Windows didn't allow it: {err}."))?;
+    let code = std::env::current_exe().and_then(|exe| breakerbox_install::run_elevated(&exe, &arguments)).map_err(|err| format!("Windows didn't allow this: {err}."))?;
     if code == 0 { Ok(()) } else { Err("Couldn't be saved.".to_string()) }
 }
 

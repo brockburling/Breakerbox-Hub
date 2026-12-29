@@ -58,7 +58,7 @@ pub fn ask(holder: &str) -> Result<(), String> {
     if breakerbox_install::is_elevated() {
         return act(holder).map_err(|err| format!("{holder} couldn't be closed: {err}."));
     }
-    let code = std::env::current_exe().and_then(|exe| breakerbox_install::run_elevated(&exe, &format!("--close-vendor \"{holder}\""))).map_err(|err| format!("Windows didn't allow it: {err}."))?;
+    let code = std::env::current_exe().and_then(|exe| breakerbox_install::run_elevated(&exe, &format!("--close-vendor \"{holder}\""))).map_err(|err| format!("Windows didn't allow this: {err}."))?;
     if code == 0 { Ok(()) } else { Err(format!("{holder} couldn't be closed.")) }
 }
 

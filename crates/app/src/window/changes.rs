@@ -210,7 +210,7 @@ impl Panel {
                     self.changes.open = !self.changes.open;
                 }
             });
-            ui.label(RichText::new("Undo anything you've changed lately. Ctrl+Z undoes the last change and Ctrl+Y brings it back.").color(l.dim));
+            ui.label(RichText::new("Undo anything you've changed lately. Ctrl+Z undoes the last change, and Ctrl+Y redoes the change.").color(l.dim));
             if self.changes.open {
                 ui.add_space(6.0);
                 let shown = if self.changes.all { all.len() } else { LISTED };

@@ -1,5 +1,13 @@
 Breakerbox Hub changes
 
+1.2.1 (2026-12-29)
+
+- Fixed: undo and redo closed the fan curve you had open. It now stays open and shows the curve you went back to.
+- A profile now remembers the changes you make while you're using that profile.
+- Right-click a profile to rename or remove the profile.
+- Clearer wording in many places.
+- Fixed: undoing one thing could drop changes you hadn't saved yet on another page, like new mouse buttons.
+
 1.2.0 (2026-12-29)
 
 - Undo. Every change shows a small note in the corner with an Undo button. Up to three show at once, and each fades after a few seconds. You can turn the notes off on the About page.

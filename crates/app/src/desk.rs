@@ -222,7 +222,7 @@ fn drop_and_show(gear: &mut [Held], looks: Vec<Option<Vec<[u8; 3]>>>, moving: bo
             Ok(()) => one.shown = Some(look),
             Err(why) => {
                 one.shown = None;
-                one.trouble = Some(format!("It isn't taking colors: {why}."));
+                one.trouble = Some(format!("This device isn't taking colors: {why}."));
             }
         }
     }

@@ -121,7 +121,7 @@ pub fn ask_register() -> Result<(), String> {
     if breakerbox_install::is_elevated() {
         return register().map_err(|err| format!("Breakerbox Camera couldn't be registered: {err}."));
     }
-    let code = std::env::current_exe().and_then(|exe| breakerbox_install::run_elevated(&exe, "--register-camera")).map_err(|err| format!("Windows didn't allow it: {err}."))?;
+    let code = std::env::current_exe().and_then(|exe| breakerbox_install::run_elevated(&exe, "--register-camera")).map_err(|err| format!("Windows didn't allow this: {err}."))?;
     if code == 0 { Ok(()) } else { Err("Breakerbox Camera couldn't be registered.".to_string()) }
 }
 

@@ -208,6 +208,15 @@ impl Profiles {
         self.all.iter().any(|profile| profile.name.eq_ignore_ascii_case(name))
     }
 
+    /// The profile in use goes along with what the user changes: it is
+    /// brought up to date before another takes its place.
+    fn keep_active(&mut self, hands: &Hands) {
+        let active = self.active.clone();
+        if let Some(profile) = self.all.iter_mut().find(|profile| Some(&profile.name) == active.as_ref()) {
+            profile.sets = gathered(&profile.covers, hands);
+        }
+    }
+
     /// Keeps everything as it is now under a new name.
     pub fn add(&mut self, name: &str, covers: &[Covers], hands: &Hands) -> Result<(), String> {
         let name = named(name).ok_or("Give the profile a name.")?;
@@ -215,11 +224,12 @@ impl Profiles {
             return Err("There is already a profile with that name.".into());
         }
         if covers.is_empty() {
-            return Err("Tick at least one thing for it to change.".into());
+            return Err("Tick at least one setting.".into());
         }
         if self.all.len() >= MOST {
             return Err("That's as many profiles as there can be. Remove one first.".into());
         }
+        self.keep_active(hands);
         self.all.push(Profile { sets: gathered(covers, hands), name: name.clone(), covers: covers.to_vec(), shortcut: None });
         self.active = Some(name);
         Ok(())
@@ -227,6 +237,7 @@ impl Profiles {
 
     /// Keeps things as they are now in one there is.
     pub fn update(&mut self, name: &str, covers: &[Covers], hands: &Hands) {
+        self.keep_active(hands);
         if let Some(profile) = self.all.iter_mut().find(|profile| profile.name == name) {
             (profile.sets, profile.covers) = (gathered(covers, hands), covers.to_vec());
             self.active = Some(name.to_string());
@@ -258,6 +269,8 @@ impl Profiles {
 /// Switches to a profile. All of it is one change, and one undo.
 pub fn switch(name: &str, hands: &mut Hands) -> Result<(), String> {
     let mut profiles = Profiles::load(hands.dir);
+    // What was changed while the one in use was in use is its own.
+    profiles.keep_active(hands);
     let profile = profiles.all.iter().find(|profile| profile.name == name).cloned().ok_or("That profile isn't there anymore.")?;
     let mut wanted: Vec<(String, Value, Value)> = Vec::new();
     for covers in &profile.covers {
@@ -358,6 +371,8 @@ mod tests {
         let mut profiles = Profiles::default();
         profiles.add(" Gaming ", &[Covers::Sound, Covers::Lights], &hands).unwrap();
         assert!(profiles.add("gaming", &[Covers::Sound], &hands).is_err() && profiles.add("Empty", &[], &hands).is_err() && profiles.add(" ", &[Covers::Sound], &hands).is_err());
+        // Not the one in use: what is changed now isn't its own.
+        profiles.active = None;
         profiles.save(&dir);
 
         // Since then: another volume, another color, a channel more, a sound less, and another mouse speed.
@@ -382,6 +397,43 @@ mod tests {
         crate::changes::turn(crate::changes::next_undo().unwrap(), &mut hands).unwrap();
         assert_eq!((made.micout.set().channels[0].level, lights(&hands).all), (20, [0, 0, 255]));
         assert!(switch("Not there", &mut hands).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(turn);
+    }
+
+    #[test]
+    fn a_profile_remembers_what_was_changed_while_it_was_in_use() {
+        let dir = std::env::temp_dir().join(format!("breakerbox-kept-{}", std::process::id()));
+        let turn = crate::changes::for_a_test(dir.clone());
+        let made = Made::new(&dir);
+        let mut hands = made.hands();
+        let level = |to: Option<u8>| {
+            let mut set = made.micout.set();
+            if let Some(to) = to {
+                set.channels[0].level = to;
+                made.micout.change(set.clone());
+            }
+            set.channels[0].level
+        };
+        level(Some(100));
+        let mut profiles = Profiles::default();
+        profiles.add("Main", &[Covers::Sound], &hands).unwrap();
+        profiles.add("Main 2", &[Covers::Sound], &hands).unwrap();
+        profiles.save(&dir);
+        // Turned down in Main 2, and there and back again.
+        level(Some(0));
+        switch("Main", &mut hands).unwrap();
+        assert_eq!(level(None), 100);
+        switch("Main 2", &mut hands).unwrap();
+        assert_eq!(level(None), 0, "what was changed in Main 2 was forgotten");
+        // Undone, Main is in use again as it was; and what is changed there stays Main's.
+        crate::changes::turn(crate::changes::next_undo().unwrap(), &mut hands).unwrap();
+        assert_eq!((level(None), Profiles::load(&dir).active.as_deref()), (100, Some("Main")));
+        level(Some(70));
+        switch("Main 2", &mut hands).unwrap();
+        assert_eq!(level(None), 0);
+        switch("Main", &mut hands).unwrap();
+        assert_eq!(level(None), 70);
         let _ = std::fs::remove_dir_all(&dir);
         drop(turn);
     }

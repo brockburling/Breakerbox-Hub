@@ -87,9 +87,9 @@ impl Press {
 
     pub fn says(self) -> &'static str {
         match self {
-            Press::Stop => "Press again to stop it early.",
-            Press::Restart => "Press again to start it over.",
-            Press::Overlap => "Each press plays it over the last one.",
+            Press::Stop => "Press again to stop the sound early.",
+            Press::Restart => "Press again to start the sound over.",
+            Press::Overlap => "Each press plays the sound over the last one.",
             Press::Loop => "Repeats until you press again.",
         }
     }

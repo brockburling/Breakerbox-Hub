@@ -551,8 +551,8 @@ mod real {
             if ear.is_none() {
                 ear = open(way);
                 let says = ear.is_none().then(|| match way {
-                    Way::Midi(_) => "Another program is using it.".to_string(),
-                    _ => "It can't be opened right now.".to_string(),
+                    Way::Midi(_) => "Another program is using this device.".to_string(),
+                    _ => "This device can't be opened right now.".to_string(),
                 });
                 table.with(key, |pad| pad.says = says);
             }
@@ -641,7 +641,7 @@ mod real {
                 } else if deck.is_none() {
                     deck = breakerbox_gear::open_wire(&found.path).ok().and_then(|wire| Deck::new(found.vid, found.pid, wire).ok());
                 }
-                let says = if held_by { Some("Paused while Stream Deck is running.".to_string()) } else { deck.is_none().then(|| "It can't be opened right now.".to_string()) };
+                let says = if held_by { Some("Paused while Stream Deck is running.".to_string()) } else { deck.is_none().then(|| "This device can't be opened right now.".to_string()) };
                 table.with(key, |pad| pad.says = says);
             }
             let Some(open) = deck.as_mut() else {

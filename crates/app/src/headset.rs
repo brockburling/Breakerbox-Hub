@@ -124,7 +124,7 @@ pub fn start(dir: PathBuf) {
                                     *held(&seat.now) = Some(Now { name: headset.name().into(), can: headset.can(), battery: None, chosen, says: None });
                                     (open, battery_at) = (Some((key, headset)), None);
                                 }
-                                Err(why) => *held(&seat.now) = Some(Now { name: found.model.name.into(), can: Can::default(), battery: None, chosen: Chosen::default(), says: Some(format!("Couldn't reach it: {why}.")) }),
+                                Err(why) => *held(&seat.now) = Some(Now { name: found.model.name.into(), can: Can::default(), battery: None, chosen: Chosen::default(), says: Some(format!("The headset couldn't be reached: {why}.")) }),
                             }
                         }
                     }

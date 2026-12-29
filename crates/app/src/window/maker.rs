@@ -159,11 +159,11 @@ pub(super) fn own_parts(ui: &mut egui::Ui, l: &Look, effect: &mut LightLayer, la
     if !still {
         tick_box(ui, &mut own.back, "Back and forth");
     }
-    choices(ui, l, "BRIGHTNESS", &mut own.beat, &[(OwnBeat::Steady, "Steady", "Always the same."), (OwnBeat::Fade, "Fade", "Down and back up."), (OwnBeat::Heartbeat, "Heartbeat", "Two quick beats and a rest."), (OwnBeat::Trail, "Trail", "Bright at the front, fading behind it."), (OwnBeat::Twinkle, "Twinkle", "Lights come up here and there.")]);
+    choices(ui, l, "BRIGHTNESS", &mut own.beat, &[(OwnBeat::Steady, "Steady", "Always the same."), (OwnBeat::Fade, "Fade", "Down and back up."), (OwnBeat::Heartbeat, "Heartbeat", "Two quick beats and a rest."), (OwnBeat::Trail, "Trail", "Bright at the front, fading behind."), (OwnBeat::Twinkle, "Twinkle", "Lights come up here and there.")]);
     ui.add(egui::Slider::new(&mut effect.brightness, 5..=100).suffix(" %"));
     choices(ui, l, "REACTS TO", &mut own.follow, &[(OwnFollow::Nothing, "Nothing", "Runs by itself."), (OwnFollow::Sound, "Sound", "How loud your PC is. Only the volume level is read."), (OwnFollow::Gpu, "GPU heat", "The graphics card's temperature."), (OwnFollow::Cpu, "CPU heat", "The processor's temperature."), (OwnFollow::Coolant, "Coolant", "The coolant's temperature.")]);
     if follows {
-        choices(ui, l, "WHAT CHANGES", &mut own.does, &[(OwnDoes::Color, "Color", "From the left end of the bar to the right."), (OwnDoes::Brightness, "Brightness", "Brighter as it rises."), (OwnDoes::Fill, "Fill", "More lights come on as it rises, like a meter.")]);
+        choices(ui, l, "WHAT CHANGES", &mut own.does, &[(OwnDoes::Color, "Color", "From the left end of the bar to the right."), (OwnDoes::Brightness, "Brightness", "Brighter as the value rises."), (OwnDoes::Fill, "Fill", "More lights come on as the value rises, like a meter.")]);
     }
     if heat {
         let (mut from, mut to) = (own.from, own.to);

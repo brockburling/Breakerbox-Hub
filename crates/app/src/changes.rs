@@ -349,8 +349,14 @@ impl Book {
 
     fn compare(&mut self, area: &str, was: &Value, is: &Value) -> bool {
         // A file that is there for the first time is one full of usual values: what is in it was set just now.
-        let empty = Value::Object(Default::default());
-        let was = if was.is_null() && is.is_object() { &empty } else { was };
+        let empty = match is {
+            Value::Object(map) => Value::Object(map.iter().filter_map(|(key, value)| match value {
+                Value::Array(_) => Some((key.clone(), Value::Array(Vec::new()))),
+                _ => None,
+            }).collect()),
+            _ => Value::Null,
+        };
+        let was = if was.is_null() { &empty } else { was };
         let mut ops = patch::between(was, is);
         // A fan found for the first time is given a preset and a place by Breakerbox itself.
         let found = ops.iter().any(|op| matches!(op.path.first(), Some(patch::Step::Key(key)) if key == "seen"));

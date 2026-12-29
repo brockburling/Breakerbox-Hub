@@ -23,6 +23,8 @@ pub(super) struct Shown {
     pub all: Profiles,
     editing: Option<Editing>,
     note: String,
+    /// The one right-clicked in the menu, and its new name once that is being typed.
+    picked: Option<(String, Option<String>)>,
     /// The menu stands open, for a picture.
     pictured: bool,
 }
@@ -35,6 +37,7 @@ impl Shown {
             let named = |name: &str| Profile { name: name.into(), covers: vec![Covers::Sound, Covers::Lights, Covers::Cooling], sets: Default::default(), shortcut: crate::hotkeys::Shortcut::from_name("F9", false, false, false) };
             shown.all = Profiles { all: ["Gaming", "Streaming", "Work"].map(named).to_vec(), active: Some("Streaming".into()) };
             shown.pictured = what == "menu";
+            shown.picked = (what == "menu").then(|| ("Streaming".to_string(), None));
             shown.editing = (what == "profile").then(|| editing(&shown.all.all[1]));
         }
         shown
@@ -82,8 +85,9 @@ impl Panel {
     }
 
     fn profiles_menu(&mut self, ui: &mut egui::Ui, l: &Look) {
-        let mut chosen = None;
-        let mut change = None;
+        let (mut chosen, mut change) = (None, None);
+        let mut picked = self.profiles.picked.take();
+        let (mut renamed, mut removed) = (None, None);
         for profile in &self.profiles.all.all {
             ui.push_id(&profile.name, |ui| {
                 ui.horizontal(|ui| {
@@ -96,22 +100,72 @@ impl Panel {
                     if row.clicked() {
                         chosen = Some(profile.name.clone());
                     }
+                    // A second right-click puts the choices away again.
+                    if row.secondary_clicked() {
+                        picked = if picked.as_ref().is_some_and(|(name, _)| *name == profile.name) { None } else { Some((profile.name.clone(), None)) };
+                    }
                     if ui.button("Edit").clicked() {
                         change = Some(editing(profile));
                     }
                 });
+                let Some((_, typed)) = picked.as_mut().filter(|(name, _)| *name == profile.name) else { return };
+                ui.horizontal(|ui| match typed {
+                    Some(new) => {
+                        let id = ui.id().with("new name");
+                        let edit = type_box(ui, egui::TextEdit::singleline(new).id(id).desired_width(150.0).char_limit(24));
+                        let entered = edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        if ui.button("Rename").clicked() || entered {
+                            renamed = Some((profile.name.clone(), new.clone()));
+                        }
+                    }
+                    None => {
+                        ui.add_space(10.0);
+                        if ui.button("Rename").clicked() {
+                            *typed = Some(profile.name.clone());
+                        }
+                        if ui.button("Remove").clicked() {
+                            removed = Some(profile.name.clone());
+                        }
+                    }
+                });
             });
         }
+        self.profiles.picked = picked;
         if self.profiles.all.all.is_empty() {
-            ui.label(RichText::new("Save how things are set now, then switch back to it with one click.").color(l.dim));
+            ui.label(RichText::new("Save your settings as a profile, then switch between profiles with one click.").color(l.dim));
         } else {
             ui.separator();
         }
         if ui.button("New profile").clicked() {
             change = Some(Editing { of: None, name: String::new(), covers: vec![Covers::Sound, Covers::Lights], shortcut: None, catching: false, note: String::new() });
         }
+        if !self.profiles.all.all.is_empty() {
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(RichText::new("Changes you make are saved to the profile you're using.").color(l.dim));
+                ui.label(RichText::new("Right-click a profile to rename or remove.").color(l.dim));
+            });
+        }
         if !self.profiles.note.is_empty() {
             ui.label(RichText::new(&self.profiles.note).color(l.second));
+        }
+        if renamed.is_some() || removed.is_some() {
+            let mut all = self.profiles.all.clone();
+            let done = match (&renamed, &removed) {
+                (Some((name, new)), _) => all.rename(name, new),
+                (None, Some(name)) => {
+                    all.remove(name);
+                    true
+                }
+                (None, None) => false,
+            };
+            if done {
+                all.save(&self.dir);
+                self.profiles.all = all;
+                (self.profiles.picked, self.profiles.note) = (None, String::new());
+                self.profiles_changed();
+            } else {
+                self.profiles.note = "Another profile already has that name.".into();
+            }
         }
         if let Some(name) = chosen {
             match self.with_hands(|hands| profiles::switch(&name, hands)) {
@@ -119,7 +173,7 @@ impl Panel {
                     self.profiles.note.clear();
                     ui.close();
                 }
-                Err(why) => self.profiles.note = format!("Some of it couldn't be set: {why}"),
+                Err(why) => self.profiles.note = format!("Part of this profile couldn't be used: {why}"),
             }
         }
         if change.is_some() {
@@ -150,7 +204,7 @@ impl Panel {
                 name.request_focus();
             }
             ui.add_space(2.0);
-            caption(ui, l, "WHAT IT CHANGES");
+            caption(ui, l, "SETTINGS IN THIS PROFILE");
             for covers in Covers::ALL {
                 let mut on = editing.covers.contains(&covers);
                 if tick_box(ui, &mut on, covers.name()).on_hover_text(covers.says()).changed() {
@@ -177,7 +231,9 @@ impl Panel {
                     if primary(ui, l, "Save").clicked() {
                         done = Done::Save;
                     }
-                    if ui.button("Use current settings").on_hover_text("Replaces what's saved in this profile with how things are set right now.").clicked() {
+                    // The one in use has them anyway.
+                    let active = self.profiles.all.active == editing.of;
+                    if !active && ui.button("Use current settings").on_hover_text("Replaces the settings in this profile with your current settings.").clicked() {
                         done = Done::Update;
                     }
                     if ui.button("Remove").clicked() {
@@ -206,9 +262,9 @@ impl Panel {
             (_, None) => self.with_hands(|hands| all.add(&editing.name, &editing.covers, hands)),
             (how, Some(name)) => {
                 if editing.covers.is_empty() {
-                    Err("Tick at least one thing for it to change.".to_string())
+                    Err("Tick at least one setting.".to_string())
                 } else if !all.rename(&name, &editing.name) {
-                    Err("Give it a name no other profile has.".to_string())
+                    Err("Another profile already has that name.".to_string())
                 } else {
                     let name = profiles::named(&editing.name).unwrap_or(name);
                     let (update, active) = (*how == Done::Update, all.active.clone());
@@ -264,7 +320,7 @@ fn editing(profile: &Profile) -> Editing {
 
 fn shortcut(ui: &mut egui::Ui, l: &Look, editing: &mut Editing) {
     if editing.catching {
-        ui.label(RichText::new("Press the keys now: Ctrl or Alt with a letter or number, or an F key. Esc leaves it as it is.").color(l.second));
+        ui.label(RichText::new("Press the keys now: Ctrl or Alt with a letter or number, or an F key. Press Esc to cancel.").color(l.second));
         let pressed = ui.input(|input| {
             input.events.iter().find_map(|event| match event {
                 egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),

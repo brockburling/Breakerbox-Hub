@@ -11,6 +11,14 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Goes up each time something was set here: the window then reads again what it keeps a copy of.
 pub static TURNED: AtomicU64 = AtomicU64::new(0);
+/// What was set since the window last read: what is half done on a page
+/// about something else stays as it is there.
+static AREAS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// What was set since this was last asked.
+pub fn turned_areas() -> Vec<String> {
+    std::mem::take(&mut *AREAS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
 
 pub struct Hands<'a> {
     pub engine: &'a crate::engine::Engine,
@@ -40,7 +48,7 @@ fn differing<'v>(now: &'v Value, new: &'v Value) -> impl Iterator<Item = (&'v St
     new.as_object().into_iter().flatten().filter(|(key, value)| now.get(key.as_str()) != Some(value))
 }
 
-const ASLEEP: &str = "The mouse isn't answering. Move it to wake it, then try again.";
+const ASLEEP: &str = "The mouse isn't answering. Move the mouse, then try again.";
 
 impl Hands<'_> {
     /// A settings file as it stands, also where it is only written a moment later.
@@ -60,6 +68,11 @@ impl Hands<'_> {
     /// Makes `area` what `new` says, where it was `now`.
     pub fn set(&mut self, area: &str, now: &Value, new: &Value) -> Result<(), String> {
         self.set_one(area, now, new)?;
+        let mut areas = AREAS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !areas.iter().any(|has| has == area) {
+            areas.push(area.to_string());
+        }
+        drop(areas);
         TURNED.fetch_add(1, Relaxed);
         Ok(())
     }

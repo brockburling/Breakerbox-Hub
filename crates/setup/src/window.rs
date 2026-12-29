@@ -251,7 +251,7 @@ impl SetupWindow {
         tile(l).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(format!("Breakerbox Hub {} is installed in {}.", self.version, self.folder));
-            ui.label(RichText::new("It is in the Start menu. To remove it later, use Windows' list of installed apps.").color(l.dim));
+            ui.label(RichText::new("Breakerbox Hub is in the Start menu. To remove Breakerbox Hub later, use Windows' list of installed apps.").color(l.dim));
         });
         if self.restart {
             ui.add_space(12.0);
@@ -272,7 +272,7 @@ impl SetupWindow {
             match result.try_recv() {
                 Ok(result) => self.finish(result),
                 Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.finish(Err("Setup stopped before it had finished.".to_string())),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.finish(Err("Setup stopped before finishing.".to_string())),
             }
         }
         let l = look::look(&self.theme);

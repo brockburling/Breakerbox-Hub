@@ -371,7 +371,7 @@ mod real {
         /// own memory, reports its buttons, and keeps quiet the ones that
         /// have another job. Nothing is written into it.
         fn go_live(&mut self, back: &Sender<Ask>) -> Result<(), String> {
-            let wrong = |err: breakerbox_mouse::hidpp::Error| format!("The mouse didn't take it: {err:?}.");
+            let wrong = |err: breakerbox_mouse::hidpp::Error| format!("The mouse refused the change: {err:?}.");
             (self.live, self.ears) = (None, None);
             // Not read when the mouse turned up (it was busy, say): asked for again.
             if self.buttons.is_empty() {
@@ -385,9 +385,9 @@ mod real {
                 return Err("This mouse can't hand its buttons to the PC, so it stays on its own memory.".to_string());
             }
             self.mouse.set_settings_from(SettingsFrom::Pc).map_err(wrong)?;
-            let place = self.mouse.report_buttons(true).map_err(wrong)?.ok_or("The mouse didn't take it.")?;
+            let place = self.mouse.report_buttons(true).map_err(wrong)?.ok_or("The mouse refused the change.")?;
             if !self.act_as(acts_as(&self.buttons)) {
-                return Err("The mouse didn't take it.".to_string());
+                return Err("The mouse refused the change.".to_string());
             }
             let back = back.clone();
             self.live = Live::start(self.product, self.index, place, self.buttons.clone(), move |what, down| {

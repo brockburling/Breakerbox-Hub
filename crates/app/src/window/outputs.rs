@@ -805,7 +805,7 @@ pub(super) fn soundboard(ui: &mut egui::Ui, l: &Look, set: &mut Set, now: &Now) 
                                     clip.end_ms = if end >= whole - 0.01 { 0 } else { (end * 1000.0).round() as u32 };
                                 }
                             }
-                            ui.label(RichText::new(format!("{whole:.2} s long. Drag on it to set the start and the end.")).color(l.dim));
+                            ui.label(RichText::new(format!("{whole:.2} s long. Drag on the picture to set the start and the end.")).color(l.dim));
                         }
                         _ => {
                             ui.label(RichText::new("This file couldn't be read.").color(l.dim));
@@ -820,11 +820,11 @@ pub(super) fn soundboard(ui: &mut egui::Ui, l: &Look, set: &mut Set, now: &Now) 
                             }
                         });
                     };
-                    seconds(ui, "Starts at", &mut clip.start_ms, 600.0, "How far into the sound it starts playing.");
-                    seconds(ui, "Ends at", &mut clip.end_ms, 600.0, "Where it stops. 0 plays it to its end.");
-                    seconds(ui, "Fade in", &mut clip.fade_in_ms, 10.0, "How long it takes to come up to full.");
-                    seconds(ui, "Fade out", &mut clip.fade_out_ms, 10.0, "How long it takes to die away at the end.");
-                    if clip.shaped() && ui.button("Play it whole").clicked() {
+                    seconds(ui, "Starts at", &mut clip.start_ms, 600.0, "Where the sound starts.");
+                    seconds(ui, "Ends at", &mut clip.end_ms, 600.0, "Where the sound stops. 0 plays to the end.");
+                    seconds(ui, "Fade in", &mut clip.fade_in_ms, 10.0, "How long the sound takes to reach full volume.");
+                    seconds(ui, "Fade out", &mut clip.fade_out_ms, 10.0, "How long the sound takes to fade out at the end.");
+                    if clip.shaped() && ui.button("Play the whole sound").clicked() {
                         (clip.start_ms, clip.end_ms, clip.fade_in_ms, clip.fade_out_ms) = (0, 0, 0, 0);
                     }
                 });
@@ -846,7 +846,7 @@ pub(super) fn soundboard(ui: &mut egui::Ui, l: &Look, set: &mut Set, now: &Now) 
                 let catching = id.with("shortcut being set");
                 let caught: Option<usize> = ui.data(|data| data.get_temp(catching));
                 if caught == Some(place) {
-                    ui.label(RichText::new("Press the keys now: Ctrl or Alt with a letter or number, or an F key. Esc leaves it as it is.").color(l.second));
+                    ui.label(RichText::new("Press the keys now: Ctrl or Alt with a letter or number, or an F key. Press Esc to cancel.").color(l.second));
                     // The first key pressed with what is held, if it can be a shortcut.
                     let pressed = ui.input(|input| {
                         input.events.iter().find_map(|event| match event {
@@ -935,7 +935,7 @@ pub(super) fn soundboard(ui: &mut egui::Ui, l: &Look, set: &mut Set, now: &Now) 
     } else if !now.running {
         "Turn on your microphone to play sounds."
     } else {
-        "Click a sound to play it. Other people hear it through your microphone. Right-click for settings."
+        "Click a sound to play. Other people hear the sound through your microphone. Right-click for settings."
     };
     ui.label(RichText::new(says).color(l.dim));
     did

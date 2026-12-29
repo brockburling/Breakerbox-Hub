@@ -122,7 +122,7 @@ impl Panel {
                         }
                         Step::InTheWay => {
                             heading(ui, "Other apps are in the way");
-                            says(ui, "These apps are controlling some of your devices. Close one to let Breakerbox take over, or keep using it.");
+                            says(ui, "These apps are controlling some of your devices. Close an app to let Breakerbox take over, or keep using that app.");
                             let closing = self.closing.clone();
                             for app in self.welcome_in_the_way() {
                                 ui.horizontal(|ui| {

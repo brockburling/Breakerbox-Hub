@@ -282,7 +282,7 @@ impl Pictures {
             return Err("The app asks for a name and a password. Turn that off in the app's settings.".into());
         }
         if status != "200" || !head.contains("multipart/") {
-            return Err("The app answers but gives no picture. Another program may be using it already.".into());
+            return Err("The app answers but gives no picture. Another program may be using the phone's camera already.".into());
         }
         if head.contains("transfer-encoding: chunked") {
             return Err("The app sends its picture in a way Breakerbox doesn't know.".into());

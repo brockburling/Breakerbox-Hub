@@ -49,8 +49,8 @@ impl Panel {
                                 _ => rows(ui, l, &pad, &pad.buttons, &mut chosen, &names),
                             }
                             let says = match pad.sort {
-                                Sort::Pad => Some(if pad.buttons.is_empty() { "Press any button on the controller to add it here." } else { "Games still get every button. Anything you set here happens too." }),
-                                Sort::Midi => Some("Press a key or turn a knob on the device to add it here."),
+                                Sort::Pad => Some(if pad.buttons.is_empty() { "Press any button on the controller to add that button here." } else { "Games still get every button. Anything you set here happens too." }),
+                                Sort::Midi => Some("Press a key or turn a knob on the device to add that control here."),
                                 Sort::Deck(_) => None,
                             };
                             if let Some(says) = says {
@@ -216,7 +216,7 @@ fn action_menu(ui: &mut egui::Ui, l: &Look, number: u32, now: &Action, names: &N
             if let Action::Press(bytes) = now
                 && let Job::Key { held, key } = Job::read(*bytes)
             {
-                ui.menu_button("Hold with it", |ui| {
+                ui.menu_button("Hold these too", |ui| {
                     for (bit, name) in [(1u8, "Ctrl"), (2, "Shift"), (4, "Alt"), (8, "Win")] {
                         let mut on = held & bit != 0;
                         if tick_box(ui, &mut on, name).changed() {

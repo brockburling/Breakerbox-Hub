@@ -71,7 +71,7 @@ pub fn ask(stop: bool, names: &[String]) -> Result<(), String> {
     // A service's name has no spaces or quotes worth guarding against
     // here: whatever arrives is checked against the PC's own list.
     let arguments = format!("--lighting-services {} \"{}\"", if stop { "stop" } else { "start" }, names.join("|"));
-    let code = std::env::current_exe().and_then(|exe| breakerbox_install::run_elevated(&exe, &arguments)).map_err(|err| format!("Windows didn't allow it: {err}."))?;
+    let code = std::env::current_exe().and_then(|exe| breakerbox_install::run_elevated(&exe, &arguments)).map_err(|err| format!("Windows didn't allow this: {err}."))?;
     if code == 0 { Ok(()) } else { Err(format!("Couldn't be {word}.")) }
 }
 
