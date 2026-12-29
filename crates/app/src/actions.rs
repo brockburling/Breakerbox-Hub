@@ -31,6 +31,8 @@ pub enum Action {
     StopClips,
     Scene(String),
     LightsOff,
+    /// Switches to a profile, by name.
+    Profile(String),
     Brighter,
     Dimmer,
     Brightness,
@@ -61,6 +63,7 @@ impl Action {
             Action::StopClips => "Stop all sounds".into(),
             Action::Scene(name) => format!("Lights: {name}"),
             Action::LightsOff => "Lights on or off".into(),
+            Action::Profile(name) => format!("Profile: {name}"),
             Action::Brighter => "Lights brighter".into(),
             Action::Dimmer => "Lights dimmer".into(),
             Action::Brightness => "Light brightness".into(),
@@ -73,7 +76,7 @@ impl Action {
         match self {
             Action::Nothing => String::new(),
             Action::MuteMic => "Mic".into(),
-            Action::MuteChannel(name) | Action::Clip(name) | Action::Scene(name) => name.clone(),
+            Action::MuteChannel(name) | Action::Clip(name) | Action::Scene(name) | Action::Profile(name) => name.clone(),
             Action::Louder(name) => format!("{} +", if name.is_empty() { "Volume" } else { name }),
             Action::Quieter(name) => format!("{} -", if name.is_empty() { "Volume" } else { name }),
             Action::StopClips => "Stop".into(),
@@ -102,6 +105,7 @@ pub trait World {
     fn scenes(&self) -> Scenes;
     fn hand(&self, act: Act);
     fn open(&self, path: &str);
+    fn profile(&self, name: &str);
 }
 
 /// The one on this PC.
@@ -128,6 +132,9 @@ impl World for Here {
     }
     fn hand(&self, act: Act) {
         send(act);
+    }
+    fn profile(&self, name: &str) {
+        crate::profiles::ask(name);
     }
     fn open(&self, path: &str) {
         // By way of Windows' own shell, so what opens doesn't get the
@@ -204,6 +211,7 @@ pub fn run(world: &dyn World, action: &Action, down: bool, value: Option<f32>) {
                 world.light(crate::scenes::applied(&scene.lighting, &now));
             }
         }
+        Action::Profile(name) => world.profile(name),
         Action::LightsOff => {
             if let Some(now) = world.lighting() {
                 world.light(Lighting { off: !now.off, ..now });
@@ -280,6 +288,9 @@ pub mod tests {
         }
         fn hand(&self, act: Act) {
             self.acts.borrow_mut().push(act);
+        }
+        fn profile(&self, name: &str) {
+            self.opened.borrow_mut().push(format!("profile {name}"));
         }
         fn open(&self, path: &str) {
             self.opened.borrow_mut().push(path.to_string());

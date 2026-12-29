@@ -32,6 +32,7 @@ impl Scenes {
         if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&part, text).is_ok() {
             let _ = std::fs::rename(&part, dir.join("scenes.json"));
         }
+        crate::changes::ring();
     }
 
     /// Keeps the lights under a name; a scene already of that name

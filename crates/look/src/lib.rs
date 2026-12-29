@@ -9,7 +9,7 @@ mod theme;
 
 pub use art::logo_rgba;
 pub use depth::{ambient, bright_bar, halo, soft_light, under_line};
-pub use files::{list_named, load, load_named, save, save_named};
+pub use files::{list_named, load, load_named, remove_named, save, save_named};
 pub use theme::{HEADING, Look, apply, glow_reach, glow_shadow, heading, install_fonts, look, radius, rgb, zoom_for};
 
 use serde::{Deserialize, Serialize};

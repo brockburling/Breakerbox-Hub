@@ -200,6 +200,7 @@ impl Saved {
         if written.is_err() {
             let _ = std::fs::remove_file(&new);
         }
+        crate::changes::ring();
     }
 }
 
@@ -1004,6 +1005,34 @@ pub fn spawn_all(
                     cooling = dressed(cooling, &mut saved, &showing);
                     Reply::Cooling(cooling.clone())
                 }
+                Request::Settings { text } => match serde_json::from_str::<Saved>(&text) {
+                    Err(_) => Reply::Error { message: "Those settings can't be read.".to_string() },
+                    Ok(wanted) => {
+                        // What the hub lists is as it is, whatever was wanted.
+                        saved = Saved { seen: saved.seen.clone(), ..wanted };
+                        saved.lighting.brightness = saved.lighting.brightness.min(100);
+                        saved.save(dir.as_deref());
+                        settings = saved.settings();
+                        *spinning.borrow_mut() = None;
+                        if !saved.on {
+                            showing = None;
+                        }
+                        if saved.warnings.is_empty() && !watching && !by_heat(&saved.lighting) {
+                            next_read = None;
+                        } else if next_read.is_none() {
+                            next_read = Some(Instant::now());
+                        }
+                        full_fans = weigh(&saved, &latest, cooling.coolant);
+                        if let Some(cooler) = cooler.as_mut() {
+                            cooler.show(showing.as_deref());
+                            cooler.lights(&as_lights(&saved.lighting));
+                        }
+                        lights_round((&mut card, &mut memory, &mut strips, &mut keys, &mut mat), &saved.lighting, true, showing.is_some());
+                        cooling = dressed(round(saved.on, &mut cooler, &in_force(&settings, full_fans, &saved.seen), &mut sources, &mut latest), &mut saved, &showing);
+                        next_round = saved.on.then(|| Instant::now() + cooling_interval);
+                        Reply::Cooling(cooling.clone())
+                    }
+                },
                 Request::CoolingWarnings { warnings } => {
                     // Kept within reason: a threshold a PC can reach.
                     let mut kept: Vec<breakerbox_core::Warning> = Vec::new();

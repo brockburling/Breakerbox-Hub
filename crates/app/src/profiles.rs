@@ -1,0 +1,407 @@
+//! Profiles: sound, lights, cooling and the rest as they were set, kept
+//! under a name, to switch between all at once. Each one says which parts
+//! it covers; the rest is left as it is. Kept in `profiles.json`.
+//!
+//! A profile sets things. It never adds or removes any: not a channel,
+//! a sound on the soundboard, a mix or a fan preset.
+
+use crate::hands::Hands;
+use crate::hotkeys::Shortcut;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::path::Path;
+use std::sync::Mutex;
+
+/// The most kept: the list is a menu, not a library.
+pub const MOST: usize = 12;
+const FILE: &str = "profiles.json";
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub enum Covers {
+    Sound,
+    Lights,
+    Cooling,
+    Mouse,
+    Camera,
+    Controllers,
+    Look,
+}
+
+impl Covers {
+    pub const ALL: [Covers; 7] = [Covers::Sound, Covers::Lights, Covers::Cooling, Covers::Mouse, Covers::Camera, Covers::Controllers, Covers::Look];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Covers::Sound => "Sound",
+            Covers::Lights => "Lights",
+            Covers::Cooling => "Cooling",
+            Covers::Mouse => "Mouse",
+            Covers::Camera => "Camera",
+            Covers::Controllers => "Controller buttons",
+            Covers::Look => "Look",
+        }
+    }
+
+    pub fn says(self) -> &'static str {
+        match self {
+            Covers::Sound => "Volumes, mutes and effects, and which microphone and headphones you use. Your channels and sounds stay.",
+            Covers::Lights => "Colors, brightness, effects and layers.",
+            Covers::Cooling => "Which preset each fan uses, and temperature warnings.",
+            Covers::Mouse => "Pointer speed and report rate.",
+            Covers::Camera => "Picture settings, color look and background.",
+            Covers::Controllers => "What the buttons on controllers and Stream Decks do.",
+            Covers::Look => "Breakerbox's own colors and sizes.",
+        }
+    }
+
+    fn files(self) -> &'static [&'static str] {
+        match self {
+            Covers::Sound => &["micout.json"],
+            Covers::Lights => &["cooling.json"],
+            Covers::Cooling => &["cooling.json", "card-fans.json"],
+            Covers::Mouse => &["mouse.json"],
+            Covers::Camera => &["camera-effects.json", "camera-settings.json"],
+            Covers::Controllers => &["controllers.json"],
+            Covers::Look => &["look.json"],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Profile {
+    pub name: String,
+    pub covers: Vec<Covers>,
+    /// What it sets, by part and by settings file.
+    pub sets: std::collections::BTreeMap<String, Value>,
+    #[serde(default)]
+    pub shortcut: Option<Shortcut>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct Profiles {
+    #[serde(default)]
+    pub all: Vec<Profile>,
+    /// The one switched to last.
+    #[serde(default)]
+    pub active: Option<String>,
+}
+
+/// The parts of the sound's settings a profile never touches: the lists
+/// themselves, and what decides which devices Windows has.
+const SOUND_STAYS: [&str; 12] = ["clips", "clip_categories", "eq_saved", "mixes", "mic_name", "on", "own_devices", "guard", "stream", "second_mix", "voice_in_mixes", "clips_in_mixes"];
+/// The same for one channel.
+const CHANNEL_STAYS: [&str; 5] = ["name", "color", "icon", "in_mixes", "programs"];
+
+fn without(value: &Value, keys: &[&str]) -> Value {
+    let mut map = value.as_object().cloned().unwrap_or_default();
+    map.retain(|key, _| !keys.contains(&key.as_str()));
+    Value::Object(map)
+}
+
+fn only(value: &Value, keys: &[&str]) -> Value {
+    Value::Object(keys.iter().filter_map(|key| Some((key.to_string(), value.get(key)?.clone()))).collect())
+}
+
+/// What a profile keeps of one settings file.
+fn kept(covers: Covers, file: &str, now: &Value) -> Value {
+    match (covers, file) {
+        (Covers::Sound, _) => {
+            let mut sound = without(now, &SOUND_STAYS);
+            if let Some(channels) = sound.get_mut("channels").and_then(Value::as_array_mut) {
+                channels.iter_mut().for_each(|channel| *channel = without(channel, &CHANNEL_STAYS));
+            }
+            sound
+        }
+        (Covers::Mouse, _) => only(now, &["dpi", "rate"]),
+        (Covers::Lights, _) => without(&now["lighting"], &["place", "place_down"]),
+        (Covers::Cooling, "cooling.json") => only(now, &["on", "assigned", "steady", "warnings"]),
+        (Covers::Cooling, _) => without(now, &["before"]),
+        (Covers::Camera, "camera-effects.json") => without(now, &["used", "offered", "preview_off"]),
+        _ => now.clone(),
+    }
+}
+
+fn laid_over(under: &mut Value, over: &Value) {
+    if let (Some(under), Some(over)) = (under.as_object_mut(), over.as_object()) {
+        under.extend(over.iter().map(|(key, value)| (key.clone(), value.clone())));
+    }
+}
+
+/// A settings file with what a profile keeps of it put in.
+fn merged(covers: Covers, file: &str, now: &Value, kept: &Value) -> Value {
+    let mut new = if now.is_object() { now.clone() } else { Value::Object(Map::new()) };
+    match (covers, file) {
+        (Covers::Sound, _) => {
+            laid_over(&mut new, &without(kept, &["channels"]));
+            let wanted = |channel: &Value| kept["channels"].as_array().and_then(|all| all.iter().find(|has| has["serial"] == channel["serial"]));
+            // Two things only one channel can be: where the profile says which, no other is.
+            let said = |flag: &str| kept["channels"].as_array().is_some_and(|all| all.iter().any(|channel| channel[flag] == true));
+            let alone: Vec<&str> = ["usual", "the_rest"].into_iter().filter(|flag| said(flag)).collect();
+            let channels = new.get_mut("channels").and_then(Value::as_array_mut);
+            for channel in channels.into_iter().flatten() {
+                for flag in &alone {
+                    channel[*flag] = Value::Bool(false);
+                }
+                if let Some(wanted) = wanted(channel) {
+                    laid_over(channel, wanted);
+                }
+            }
+        }
+        (Covers::Lights, _) => laid_over(&mut new["lighting"], kept),
+        (Covers::Cooling, "cooling.json") => {
+            laid_over(&mut new, &without(kept, &["assigned"]));
+            // A fan whose preset has been removed since keeps the one it has.
+            let there = |id: &Value| now["presets"].as_array().is_some_and(|all| all.iter().any(|preset| preset["id"] == *id));
+            let wanted: Map<String, Value> = kept["assigned"].as_object().into_iter().flatten().filter(|(_, id)| there(id)).map(|(fan, id)| (fan.clone(), id.clone())).collect();
+            let steady = |fan: &String| kept["steady"].as_array().is_some_and(|all| all.iter().any(|has| has == fan));
+            if let Some(assigned) = new.get_mut("assigned").and_then(Value::as_object_mut) {
+                assigned.retain(|fan, _| !steady(fan));
+                assigned.extend(wanted);
+            }
+        }
+        (Covers::Camera, "camera-settings.json") => {
+            // Another camera's settings stay.
+            for (camera, settings) in kept["cameras"].as_object().into_iter().flatten() {
+                new.as_object_mut().map(|new| new.entry("cameras").or_insert_with(|| Value::Object(Map::new()))).and_then(Value::as_object_mut).map(|all| all.insert(camera.clone(), settings.clone()));
+            }
+        }
+        (Covers::Mouse | Covers::Controllers, _) => {
+            let set: Map<String, Value> = kept.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null()).map(|(key, value)| (key.clone(), value.clone())).collect();
+            laid_over(&mut new, &Value::Object(set));
+        }
+        _ => laid_over(&mut new, kept),
+    }
+    new
+}
+
+fn key(covers: Covers, file: &str) -> String {
+    format!("{}/{file}", covers.name())
+}
+
+fn gathered(covers: &[Covers], hands: &Hands) -> std::collections::BTreeMap<String, Value> {
+    covers.iter().flat_map(|covers| covers.files().iter().map(|file| (key(*covers, file), kept(*covers, file, &hands.now(file))))).filter(|(_, value)| !value.is_null()).collect()
+}
+
+/// A name as it is kept: trimmed, 24 letters at most.
+pub fn named(typed: &str) -> Option<String> {
+    let name: String = typed.trim().chars().take(24).collect();
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+impl Profiles {
+    pub fn load(dir: &Path) -> Profiles {
+        std::fs::read_to_string(dir.join(FILE)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// Written beside the old file, then swapped in.
+    pub fn save(&self, dir: &Path) {
+        let Ok(text) = serde_json::to_string_pretty(self) else { return };
+        let part = dir.join(format!("{FILE}.part"));
+        if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&part, text).is_ok() {
+            let _ = std::fs::rename(&part, dir.join(FILE));
+        }
+        crate::changes::ring();
+    }
+
+    pub fn taken(&self, name: &str) -> bool {
+        self.all.iter().any(|profile| profile.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Keeps everything as it is now under a new name.
+    pub fn add(&mut self, name: &str, covers: &[Covers], hands: &Hands) -> Result<(), String> {
+        let name = named(name).ok_or("Give the profile a name.")?;
+        if self.taken(&name) {
+            return Err("There is already a profile with that name.".into());
+        }
+        if covers.is_empty() {
+            return Err("Tick at least one thing for it to change.".into());
+        }
+        if self.all.len() >= MOST {
+            return Err("That's as many profiles as there can be. Remove one first.".into());
+        }
+        self.all.push(Profile { sets: gathered(covers, hands), name: name.clone(), covers: covers.to_vec(), shortcut: None });
+        self.active = Some(name);
+        Ok(())
+    }
+
+    /// Keeps things as they are now in one there is.
+    pub fn update(&mut self, name: &str, covers: &[Covers], hands: &Hands) {
+        if let Some(profile) = self.all.iter_mut().find(|profile| profile.name == name) {
+            (profile.sets, profile.covers) = (gathered(covers, hands), covers.to_vec());
+            self.active = Some(name.to_string());
+        }
+    }
+
+    pub fn rename(&mut self, name: &str, new: &str) -> bool {
+        let Some(new) = named(new) else { return false };
+        if !new.eq_ignore_ascii_case(name) && self.taken(&new) {
+            return false;
+        }
+        for profile in self.all.iter_mut().filter(|profile| profile.name == name) {
+            profile.name = new.clone();
+        }
+        if self.active.as_deref() == Some(name) {
+            self.active = Some(new);
+        }
+        true
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        self.all.retain(|profile| profile.name != name);
+        if self.active.as_deref() == Some(name) {
+            self.active = None;
+        }
+    }
+}
+
+/// Switches to a profile. All of it is one change, and one undo.
+pub fn switch(name: &str, hands: &mut Hands) -> Result<(), String> {
+    let mut profiles = Profiles::load(hands.dir);
+    let profile = profiles.all.iter().find(|profile| profile.name == name).cloned().ok_or("That profile isn't there anymore.")?;
+    let mut wanted: Vec<(String, Value, Value)> = Vec::new();
+    for covers in &profile.covers {
+        for file in covers.files() {
+            let Some(kept) = profile.sets.get(&key(*covers, file)) else { continue };
+            // Lights and cooling share a file: the second goes on from the first.
+            match wanted.iter_mut().find(|(has, _, _)| has == file) {
+                Some((_, _, new)) => *new = merged(*covers, file, new, kept),
+                None => {
+                    let now = hands.now(file);
+                    let new = merged(*covers, file, &now, kept);
+                    wanted.push((file.to_string(), now, new));
+                }
+            }
+        }
+    }
+    let now = hands.now(FILE);
+    let from = profiles.active.replace(name.to_string()).unwrap_or_default();
+    let new = serde_json::to_value(&profiles).map_err(|err| err.to_string())?;
+    // Last, so that a profile is only said to be in use once it was set.
+    wanted.push((FILE.to_string(), now, new));
+    crate::changes::together("Profile", &from, name, wanted, hands)
+}
+
+/// What other parts of the program asked to be switched to: a
+/// controller's button, a shortcut or the tray icon's menu.
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn asked() -> std::sync::MutexGuard<'static, Vec<String>> {
+    ASKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Asks for a switch, from any thread. The program's main thread does it.
+pub fn ask(name: &str) {
+    asked().push(name.to_string());
+    crate::platform::wake_main();
+}
+
+/// Does what was asked for.
+pub fn tend(hands: &mut Hands) {
+    let last = std::mem::take(&mut *asked()).pop();
+    if let Some(name) = last {
+        let _ = switch(&name, hands);
+    }
+}
+
+/// Whether something is asked for: a quick look, for a pulse that comes several times a second.
+pub fn waiting() -> bool {
+    !asked().is_empty()
+}
+
+/// Has the profiles' shortcuts be the ones Windows tells about.
+#[cfg(windows)]
+pub fn shortcuts(profiles: &Profiles) {
+    use crate::hotkeys::Keys;
+    static KEYS: std::sync::OnceLock<Keys> = std::sync::OnceLock::new();
+    static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let with: Vec<(String, Shortcut)> = profiles.all.iter().filter_map(|profile| Some((profile.name.clone(), profile.shortcut?))).collect();
+    if with.is_empty() && KEYS.get().is_none() {
+        return;
+    }
+    *NAMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = with.iter().map(|(name, _)| name.clone()).collect();
+    let keys = KEYS.get_or_init(|| {
+        Keys::start(|number| {
+            let name = NAMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(number).cloned();
+            if let Some(name) = name {
+                ask(&name);
+            }
+        })
+    });
+    keys.want(with.into_iter().enumerate().map(|(number, (_, shortcut))| (number, shortcut)).collect());
+}
+
+#[cfg(not(windows))]
+pub fn shortcuts(_: &Profiles) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hands::tests::Made;
+    use crate::micout::{Channel, MicOut};
+    use breakerbox_core::{Lighting, Reply, Request};
+
+    #[test]
+    fn a_profile_sets_what_it_covers_and_undoing_it_puts_everything_back() {
+        let dir = std::env::temp_dir().join(format!("breakerbox-profiles-{}", std::process::id()));
+        let turn = crate::changes::for_a_test(dir.clone());
+        let made = Made::new(&dir);
+        let mut hands = made.hands();
+        let lights = |hands: &Hands| match hands.engine.ask(Request::Cooling) {
+            Reply::Cooling(cooling) => cooling.lighting,
+            _ => panic!("no lights"),
+        };
+        let mut set = made.micout.set();
+        set.channels[0].level = 80;
+        made.micout.change(set);
+        hands.engine.ask(Request::CoolingLights { lighting: Lighting { all: [255, 0, 0], ..Lighting::default() } });
+        let mut profiles = Profiles::default();
+        profiles.add(" Gaming ", &[Covers::Sound, Covers::Lights], &hands).unwrap();
+        assert!(profiles.add("gaming", &[Covers::Sound], &hands).is_err() && profiles.add("Empty", &[], &hands).is_err() && profiles.add(" ", &[Covers::Sound], &hands).is_err());
+        profiles.save(&dir);
+
+        // Since then: another volume, another color, a channel more, a sound less, and another mouse speed.
+        let mut set = made.micout.set();
+        set.channels[0].level = 20;
+        set.channels.push(Channel { serial: "NEW".into(), level: 55, ..Channel::new("New one") });
+        let clips = set.clips.len();
+        set.clips.clear();
+        made.micout.change(set);
+        hands.engine.ask(Request::CoolingLights { lighting: Lighting { all: [0, 0, 255], ..Lighting::default() } });
+        crate::changes::settle_now();
+        let before = crate::changes::all().len();
+
+        switch("Gaming", &mut hands).unwrap();
+        let set = made.micout.set();
+        assert_eq!((set.channels[0].level, lights(&hands).all), (80, [255, 0, 0]));
+        assert_eq!((set.channels.len(), set.channels.last().unwrap().level, set.clips.len()), (3, 55, 0), "a profile adds and removes nothing ({clips} sounds before)");
+        assert_eq!(crate::changes::all().len(), before + 1, "one change for all of it");
+        crate::changes::settle_now();
+        assert_eq!(crate::changes::all().len(), before + 1);
+
+        crate::changes::turn(crate::changes::next_undo().unwrap(), &mut hands).unwrap();
+        assert_eq!((made.micout.set().channels[0].level, lights(&hands).all), (20, [0, 0, 255]));
+        assert!(switch("Not there", &mut hands).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(turn);
+    }
+
+    #[test]
+    fn a_fan_keeps_its_preset_when_the_profiles_is_gone() {
+        let now = serde_json::json!({"on": true, "presets": [{"id": 1}, {"id": 2}], "assigned": {"A": 1, "B": 2, "C": 1}, "steady": [], "names": {"A": "Back"}});
+        let kept = serde_json::json!({"on": true, "assigned": {"A": 2, "B": 9}, "steady": ["C"], "warnings": []});
+        let new = merged(Covers::Cooling, "cooling.json", &now, &kept);
+        assert_eq!(new["assigned"], serde_json::json!({"A": 2, "B": 2}));
+        assert_eq!(new["names"]["A"], "Back");
+    }
+
+    #[test]
+    fn names_are_kept_apart_and_the_one_in_use_goes_along() {
+        let profile = |name: &str| Profile { name: name.into(), covers: vec![Covers::Sound], sets: Default::default(), shortcut: None };
+        let mut profiles = Profiles { all: vec![profile("Work"), profile("Games")], active: Some("Work".into()) };
+        assert!(!profiles.rename("Work", "games") && !profiles.rename("Work", " ") && profiles.rename("Work", "Office"));
+        assert_eq!(profiles.active.as_deref(), Some("Office"));
+        profiles.remove("Office");
+        assert_eq!((profiles.all.len(), profiles.active), (1, None));
+    }
+}

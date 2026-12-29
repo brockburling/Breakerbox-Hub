@@ -11,6 +11,7 @@ struct Names {
     channels: Vec<String>,
     clips: Vec<String>,
     scenes: Vec<String>,
+    profiles: Vec<String>,
 }
 
 impl Panel {
@@ -21,7 +22,7 @@ impl Panel {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
         let set = self.micout.set();
-        let names = Names { channels: set.channels.iter().map(|channel| channel.name.clone()).collect(), clips: set.clips.iter().map(|clip| clip.name.clone()).collect(), scenes: self.scenes.all.iter().map(|scene| scene.name.clone()).collect() };
+        let names = Names { channels: set.channels.iter().map(|channel| channel.name.clone()).collect(), clips: set.clips.iter().map(|clip| clip.name.clone()).collect(), scenes: self.scenes.all.iter().map(|scene| scene.name.clone()).collect(), profiles: self.profiles.all.all.iter().map(|profile| profile.name.clone()).collect() };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 14.0;
             for pad in look() {
@@ -264,6 +265,13 @@ fn action_menu(ui: &mut egui::Ui, l: &Look, number: u32, now: &Action, names: &N
                     offer(ui, Action::Scene(name.clone()), name, &mut picked);
                 }
             });
+            if !names.profiles.is_empty() {
+                ui.menu_button("Profiles", |ui| {
+                    for name in &names.profiles {
+                        offer(ui, Action::Profile(name.clone()), name, &mut picked);
+                    }
+                });
+            }
             if ui.button("Open an app").clicked() {
                 if let Some(path) = crate::platform::pick_file("Apps", "*.exe;*.lnk") {
                     picked = Some(Action::Open(path.to_string_lossy().into_owned()));

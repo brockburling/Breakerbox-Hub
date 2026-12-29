@@ -1,5 +1,14 @@
 Breakerbox Hub changes
 
+1.2.0 (2026-12-29)
+
+- Undo. Every change shows a small note in the corner with an Undo button. Up to three show at once, and each fades after a few seconds. You can turn the notes off on the About page.
+- Recent changes, on the About page: the last 50 changes, each with Undo, or Redo if you undid it. The list is still there after a restart.
+- Ctrl+Z undoes the last change and Ctrl+Y brings it back.
+- Profiles: save how things are set under a name and switch back with one click. Each profile can cover sound, lights, cooling, mouse, camera, controller buttons and Breakerbox's own look. Switch from the button at the top, the tray icon, a shortcut, or a controller or Stream Deck button.
+- Switching profiles never adds or removes channels, soundboard sounds, mixes or fan presets, and it can be undone like any other change.
+- A few changes can't be undone, like making a new profile in the mouse's memory or stopping another app's lighting service.
+
 1.1.1 (2026-12-28)
 
 - Fans on an iCUE LINK hub: speeds and colors are now sent when they change, not every second. Repeating them all the time may be what made fan lights flicker. A fan that is plugged back in gets both right away.

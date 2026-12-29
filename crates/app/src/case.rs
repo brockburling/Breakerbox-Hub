@@ -59,6 +59,7 @@ impl Layout {
         if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&part, text).is_ok() {
             let _ = std::fs::rename(&part, dir.join("case.json"));
         }
+        crate::changes::ring();
     }
 
     /// Gives every one of these fans a place: those that have one keep

@@ -154,7 +154,7 @@ pub enum Wake {
 
 /// Sits in the tray until the user asks for the window or to quit. Uses no
 /// processor time while nothing happens.
-pub fn wait(only: &Only, tray: &Tray) -> Wake {
+pub fn wait(only: &Only, tray: &Tray, woken: &mut dyn FnMut()) -> Wake {
     let signals = [only.quit, only.show];
     loop {
         // SAFETY: two live handles are passed with their count; the call
@@ -176,11 +176,31 @@ pub fn wait(only: &Only, tray: &Tray) -> Wake {
                 DispatchMessageW(&message);
             }
         }
-        match tray.poll() {
+        let asked = tray.poll();
+        woken();
+        match asked {
             Some(TrayAction::Open) => return Wake::Open,
             Some(TrayAction::Quit) => return Wake::Quit,
             None => {}
         }
+    }
+}
+
+/// The program's first thread, by Windows' number for it.
+static MAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Said once by the program's first thread: `wake_main` reaches it.
+pub fn this_is_main() {
+    // SAFETY: only asks for this thread's number.
+    MAIN.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, std::sync::atomic::Ordering::Release);
+}
+
+/// Has the first thread look at what it was asked, from any thread.
+pub fn wake_main() {
+    let main = MAIN.load(std::sync::atomic::Ordering::Acquire);
+    if main != 0 {
+        // SAFETY: an empty message to a thread of this program.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(main, windows_sys::Win32::UI::WindowsAndMessaging::WM_NULL, 0, 0) };
     }
 }
 

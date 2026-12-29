@@ -77,6 +77,7 @@ fn save(dir: &std::path::Path, kept: &Kept) {
     {
         let _ = std::fs::write(dir.join("headsets.json"), text);
     }
+    crate::changes::ring();
 }
 
 /// Everything chosen, as it is said to a headset that has come back.

@@ -26,6 +26,8 @@ mod headset;
 mod maker;
 mod outputs;
 mod backups;
+mod changes;
+mod profiles;
 mod phones;
 mod voice;
 mod welcome;
@@ -193,6 +195,15 @@ pub struct Lasting {
     pub card_fans: Rc<crate::cardfans::CardFans>,
 }
 
+impl Lasting {
+    /// Switches to a profile asked for by the tray icon, a shortcut or a controller.
+    pub fn tend_profiles(&self, engine: &Engine) {
+        // With the cameras being spoken to this very moment, it is done at the next beat.
+        let Ok(mut cams) = self.cams.try_borrow_mut() else { return };
+        crate::profiles::tend(&mut crate::hands::Hands { engine, mice: &*self.mice, cams: &mut **cams, micout: &*self.micout, card_fans: &self.card_fans, dir: &breakerbox_core::settings_dir(), autostart: None, real: true });
+    }
+}
+
 pub fn run(engine: Arc<Engine>, tray: Option<Rc<Tray>>, only: Rc<Only>, instance: &str, shots: Option<Shots>, test_run: bool, lasting: Lasting) -> After {
     let dir = breakerbox_core::settings_dir();
     let monitors = platform::monitors();
@@ -235,6 +246,7 @@ pub fn run(engine: Arc<Engine>, tray: Option<Rc<Tray>>, only: Rc<Only>, instance
         let (engine, tray, only, after, window) = (engine.clone(), ties.tray.clone(), ties.only.clone(), after.clone(), window.clone());
         let mut closing_since = None;
         let mut beats = 0u32;
+        let lent = lasting.clone();
         platform::beat(
             Duration::from_millis(250),
             Box::new(move || {
@@ -247,6 +259,12 @@ pub fn run(engine: Arc<Engine>, tray: Option<Rc<Tray>>, only: Rc<Only>, instance
                     tray.say(&cooling.over.iter().map(|over| over.says()).collect::<Vec<_>>());
                 }
                 let asked = asked_of(tray.as_ref().and_then(|tray| tray.poll()), only.asked());
+                if crate::profiles::waiting() {
+                    lent.tend_profiles(&engine);
+                    if let Some(ctx) = window.borrow().as_ref() {
+                        ctx.request_repaint();
+                    }
+                }
                 let ctx = window.borrow().clone();
                 match pulse_step(asked, &mut closing_since, Instant::now()) {
                     Pulse::Nothing => {}
@@ -279,6 +297,7 @@ pub fn run(engine: Arc<Engine>, tray: Option<Rc<Tray>>, only: Rc<Only>, instance
             }),
         )
     };
+    crate::changes::window(None);
     #[allow(unused_mut)]
     let mut panel = Panel::new(engine.clone(), ties, after.clone(), dir, shots, monitors);
     panel.asks_behind = true;
@@ -305,10 +324,12 @@ pub fn run(engine: Arc<Engine>, tray: Option<Rc<Tray>>, only: Rc<Only>, instance
         Box::new(move |creation| {
             look::install_fonts(&creation.egui_ctx);
             *window.borrow_mut() = Some(creation.egui_ctx.clone());
+            crate::changes::window(Some(creation.egui_ctx.clone()));
             Ok(Box::new(panel))
         }),
     );
     drop(pulse);
+    crate::changes::window(None);
     engine.watch(false);
     if let Err(err) = opened {
         eprintln!("Breakerbox: the window couldn't open: {err}");
@@ -413,11 +434,6 @@ struct Panel {
     voice_open: voice::Open,
     /// The name being typed for a new channel.
     channel_name: String,
-    /// The Sound page's settings as they were before something was
-    /// removed, when, and what to call it: for the "Undo" bar.
-    sound_undo: Option<(crate::micout::Set, Instant, &'static str)>,
-    /// The way back from the last rename or removal of a mouse profile, for eight seconds.
-    mouse_undo: Option<(crate::mouse::ProfileChange, Instant, &'static str)>,
     /// The first-run walk-through, while it is showing: the step it is on.
     welcome: Option<welcome::Step>,
     /// Whether the case's picture says each fan's speed in place of
@@ -440,8 +456,6 @@ struct Panel {
     warnings_open: bool,
     /// The lighting layer whose own settings are showing, by its place in the stack.
     layer_picked: Option<usize>,
-    /// A lighting layer just removed: where it was, the layer, and when. For "Undo".
-    layer_undo: Option<(usize, breakerbox_core::LightLayer, Instant)>,
     /// What came of the last import of layers.
     layers_note: Option<String>,
     /// A fan was just picked in the case picture: its tile is to be scrolled to.
@@ -525,6 +539,10 @@ struct Panel {
     look_name: String,
     note: String,
     backups: backups::Backups,
+    changes: changes::Changes,
+    profiles: profiles::Shown,
+    /// How often something had been set from elsewhere when this last read it all again.
+    turned: u64,
     logo: Option<egui::TextureHandle>,
     #[cfg(debug_assertions)]
     film: Option<film::Film>,
@@ -559,6 +577,9 @@ impl Panel {
             theme,
             applied: None,
             backups: backups::Backups::default(),
+            changes: changes::Changes::default(),
+            profiles: profiles::Shown::load(&dir),
+            turned: crate::hands::TURNED.load(std::sync::atomic::Ordering::Relaxed),
             stored: theme,
             scale_edit: theme.ui_scale,
             section: shots.as_ref().map_or(Section::Home, |shots| shots.section),
@@ -604,15 +625,12 @@ impl Panel {
             others_open: false,
             warnings_open: false,
             layer_picked: None,
-            layer_undo: None,
             layers_note: None,
             picked_moved: false,
             speeds_behind: None,
             icue_curves: None,
             import_note: None,
             channel_name: String::new(),
-            sound_undo: None,
-            mouse_undo: None,
             // For a picture of it: `BREAKERBOX_WELCOME` names the step.
             welcome: shots.as_ref().and_then(|_| std::env::var("BREAKERBOX_WELCOME").ok()).map(|step| match step.as_str() {
                 "cooling" => welcome::Step::Cooling,
@@ -779,6 +797,43 @@ impl Panel {
         if let Reply::Cooling(cooling) = self.engine.ask(request) {
             self.cooling = cooling;
         }
+    }
+
+    /// Lends out what sets things live, for an undo or a profile.
+    fn with_hands<R>(&mut self, act: impl FnOnce(&mut crate::hands::Hands) -> R) -> R {
+        let mut hands = crate::hands::Hands { engine: &self.engine, mice: &*self.mice, cams: &mut *self.cams, micout: &*self.micout, card_fans: &self.card_fans, dir: &self.dir, autostart: Some(&self.autostart), real: self.shots.is_none() && self.asks_behind };
+        act(&mut hands)
+    }
+
+    /// Takes in again what this window keeps a copy of, after an undo or
+    /// a switch of profile, whoever asked for it.
+    fn read_again(&mut self) {
+        let turned = crate::hands::TURNED.load(std::sync::atomic::Ordering::Relaxed);
+        if std::mem::replace(&mut self.turned, turned) == turned {
+            return;
+        }
+        self.theme = look::load(&self.dir);
+        (self.stored, self.scale_edit) = (self.theme, self.theme.ui_scale);
+        self.layout = case::Layout::load(&self.dir);
+        self.scenes = crate::scenes::Scenes::load(&self.dir);
+        self.made = crate::made::Made::load(&self.dir);
+        self.profiles.all = crate::profiles::Profiles::load(&self.dir);
+        self.profiles_changed();
+        self.camera_effects = self.cams.effects();
+        (self.lights, self.keys_lights, self.edit, self.edit_sent) = (None, None, None, None);
+        (self.mouse_dpi, self.mouse_speeds, self.remaps_wanted, self.card_steady) = (None, None, None, None);
+        self.mouse_jobs.clear();
+        self.name_edits.clear();
+        self.camera_set.clear();
+        self.remaps_read = false;
+        self.starts_with_windows = std::env::current_exe().is_ok_and(|exe| self.autostart.is_on(&exe));
+        self.backups = backups::Backups::default();
+        if let Reply::Cooling(cooling) = self.engine.ask(Request::Cooling)
+            && self.asks_behind
+        {
+            self.cooling = cooling;
+        }
+        self.refreshed = None;
     }
 
     /// Stops or starts iCUE's service. Windows asks the user first, so
@@ -1501,8 +1556,7 @@ impl Panel {
         }
         match act {
             Some((place, 0)) => {
-                let gone = lights.layers.remove(place);
-                self.layer_undo = Some((place, gone, Instant::now()));
+                lights.layers.remove(place);
                 self.layer_picked = None;
             }
             Some((place, way)) => {
@@ -1513,23 +1567,6 @@ impl Panel {
                 }
             }
             None => {}
-        }
-        // A layer just removed can be put back for eight seconds.
-        if self.layer_undo.as_ref().is_some_and(|(_, _, at)| at.elapsed() > Duration::from_secs(8)) {
-            self.layer_undo = None;
-        }
-        if self.layer_undo.is_some() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Layer removed").color(l.second));
-                if ui.button("Undo").clicked()
-                    && let Some((place, layer, _)) = self.layer_undo.take()
-                {
-                    let at = place.min(lights.layers.len());
-                    lights.layers.insert(at, layer);
-                    self.layer_picked = Some(at);
-                }
-            });
-            ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         let mut from_file = false;
         // Wrapped: the three don't fit side by side in the panel.
@@ -2600,6 +2637,7 @@ impl Panel {
         });
         match done {
             Ok(now) => {
+                crate::changes::said("start-with-windows", serde_json::json!({"on": self.starts_with_windows}), serde_json::json!({"on": now}));
                 self.starts_with_windows = now;
                 self.start_note.clear();
             }
@@ -2644,7 +2682,14 @@ impl Panel {
         // The logo at one end, the window's own buttons at the other.
         let room = bar.width() - 36.0 - 174.0;
         let full_name = long(ui, breakerbox_core::NAME, look::heading(l.text_size * 1.2)) + 26.0;
-        let named = room - full_name >= words + count * (usual * 2.0 + 4.0);
+        // The profiles' button has its words where they fit beside everything else.
+        let needed = words + count * (usual * 2.0 + 4.0);
+        let spelled = profiles::button_width(ui, l, &self.profiles.all, true) + 14.0;
+        // A profile's name comes before Breakerbox's own; the plain word "Profiles" after it.
+        let first = if self.profiles.all.active.is_some() { 0.0 } else { full_name };
+        let worded = room - spelled - first >= needed;
+        let room = room - if worded { spelled } else { profiles::button_width(ui, l, &self.profiles.all, false) + 10.0 };
+        let named = room - full_name >= needed;
         let spare = (room - words) / count;
         let (apart, padding) = if spare >= usual * 2.0 + 4.0 { (4.0, usual) } else { (0.0, (spare / 2.0).clamp(4.0, usual)) };
         let smaller = ((room - count * (padding * 2.0 + apart)) / words).clamp(0.6, 1.0);
@@ -2689,6 +2734,8 @@ impl Panel {
                 for (section, name) in FAR {
                     tab(ui, section, name, &mut chosen, &mut under);
                 }
+                ui.add_space(8.0);
+                self.profiles_button(ui, l, worded);
             });
         });
         // The line under the chosen tab slides along to the next one.
@@ -2886,7 +2933,12 @@ impl Panel {
         }
         for volume in volumes {
             match volume {
-                outputs::Asked::Program(program, level) => self.micout.program_level(&program, level),
+                outputs::Asked::Program(program, level) => {
+                    if let Some((_, was)) = now.program_levels.iter().find(|(name, _)| *name == program) {
+                        crate::changes::said("volumes", serde_json::json!({ &program: (was * 100.0).round() }), serde_json::json!({ &program: (level * 100.0).round() }));
+                    }
+                    self.micout.program_level(&program, level);
+                }
             }
         }
         // A channel's effects, over the page while they are open.
@@ -2906,23 +2958,6 @@ impl Panel {
         }
         // Handed on at once, so a change is heard while it is being made.
         if set != was {
-            // Something taken away can be put back for a few seconds.
-            let removed = if set.channels.len() < was.channels.len() {
-                Some("Channel removed")
-            } else if set.clips.len() < was.clips.len() {
-                Some("Sound removed")
-            } else if set.channels.iter().map(|channel| channel.programs.len()).sum::<usize>() < was.channels.iter().map(|channel| channel.programs.len()).sum() {
-                Some("App removed")
-            } else if set.mixes.len() < was.mixes.len() {
-                Some("Mix removed")
-            } else if set.clip_categories.len() < was.clip_categories.len() {
-                Some("Category removed")
-            } else {
-                None
-            };
-            if let Some(what) = removed {
-                self.sound_undo = Some((was, Instant::now(), what));
-            }
             self.micout.change(set);
         }
         // The bars move while sound flows.
@@ -3000,6 +3035,7 @@ impl Panel {
             part(ui);
         }
         if let Some(level) = asked {
+            crate::changes::said("volumes", serde_json::json!({"ears": (now.ears_level * 100.0).round()}), serde_json::json!({"ears": (level * 100.0).round()}));
             self.micout.ears_level(level);
         }
         if set != was {
@@ -3014,24 +3050,11 @@ impl Panel {
                 for (tab, name) in [(SoundTab::Microphone, "Microphone & channels"), (SoundTab::Soundboard, "Soundboard")] {
                     ui.selectable_value(&mut self.sound_tab, tab, name);
                 }
-                // What was just removed, with a way back, for eight seconds.
-                if self.sound_undo.as_ref().is_some_and(|(_, at, _)| at.elapsed() > Duration::from_secs(8)) {
-                    self.sound_undo = None;
-                }
                 let wide = ui.available_width() >= 700.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // The microphone, what you listen on and how loud: on every tab, at the right.
                     if wide {
                         self.sound_choices(ui, l, true);
-                    }
-                    if let Some(what) = self.sound_undo.as_ref().map(|(_, _, what)| *what) {
-                        if ui.button("Undo").clicked()
-                            && let Some((before, _, _)) = self.sound_undo.take()
-                        {
-                            self.micout.change(before);
-                        }
-                        ui.label(RichText::new(what).color(l.second));
-                        ui.ctx().request_repaint_after(Duration::from_millis(500));
                     }
                 });
             });
@@ -3118,6 +3141,7 @@ impl Panel {
                     match crate::remaps::ask(&wanted) {
                         Ok(()) => {
                             crate::remaps::note(&self.dir, &wanted);
+                            crate::changes::said("key-remaps", serde_json::json!({"all": crate::remaps::told(&saved)}), serde_json::json!({"all": crate::remaps::told(&wanted)}));
                             self.remaps_saved = Ok(wanted.clone());
                             self.remaps_note = Some("Saved. Sign out or restart Windows to use the change.".to_string());
                         }
@@ -3474,6 +3498,8 @@ impl Panel {
                     let left_click_stays = now.buttons.iter().enumerate().any(|(button, stored)| self.mouse_jobs.get(&button).copied().unwrap_or(*stored) == Job::Click(1));
                     ui.horizontal(|ui| {
                         if ui.add_enabled(left_click_stays && !asleep, egui::Button::new("Save to the mouse")).clicked() {
+                            let told = |job: &dyn Fn(usize, Job) -> Job| serde_json::Value::Object(self.mouse_jobs.iter().filter(|(button, _)| **button < now.buttons.len()).map(|(button, new)| (format!("button {}", button + 1), serde_json::json!(job(*button, *new).bytes()))).collect());
+                            crate::changes::said("mouse-memory", told(&|button, _| now.buttons[button]), told(&|_, new| new));
                             self.mice.set_buttons(self.mouse_jobs.iter().map(|(button, job)| (*button, *job)).collect());
                             self.mouse_jobs.clear();
                             self.mouse_jobs_note = Some(Instant::now());
@@ -3555,7 +3581,6 @@ impl Panel {
         let mut profile_asked = None;
         let mut profiles_asked: Option<crate::mouse::ProfileChange> = None;
         // What would undo it, where it can be undone.
-        let mut profiles_back: Option<(crate::mouse::ProfileChange, &'static str)> = None;
         let mut rate_asked = None;
         let mut memory_asked = None;
         // With room for both, the buttons sit to the right of the
@@ -3642,7 +3667,6 @@ impl Panel {
                                     type_box(ui, egui::TextEdit::singleline(&mut typed).desired_width(150.0).char_limit(24));
                                     if ui.add_enabled(!typed.trim().is_empty(), egui::Button::new("Rename")).clicked() {
                                         profiles_asked = Some(crate::mouse::ProfileChange::Rename(*sector, typed.trim().to_string()));
-                                        profiles_back = Some((crate::mouse::ProfileChange::Rename(*sector, name.clone()), "Profile renamed"));
                                         ui.close();
                                     }
                                 });
@@ -3650,7 +3674,6 @@ impl Panel {
                                 let in_use = now.profile == Some(*sector);
                                 if ui.add_enabled(!in_use && now.profiles.len() > 1, egui::Button::new("Remove")).on_disabled_hover_text(if in_use { "This profile is in use. Switch to another one first." } else { "The mouse needs at least one profile." }).clicked() {
                                     profiles_asked = Some(crate::mouse::ProfileChange::Remove(*sector));
-                                    profiles_back = Some((crate::mouse::ProfileChange::PutBack(*sector, name.clone()), "Profile removed"));
                                     ui.close();
                                 }
                             };
@@ -3678,21 +3701,6 @@ impl Panel {
                     ui.label(RichText::new("Each profile has its own buttons and speeds. Right-click a profile to rename or remove it.").color(l.dim));
                     if let Some(note) = &now.profiles_note {
                         ui.label(RichText::new(note).color(if note == crate::mouse::SAVED { l.dim } else { l.second }));
-                    }
-                    // A rename or removal just made, with a way back, for eight seconds.
-                    if self.mouse_undo.as_ref().is_some_and(|(_, at, _)| at.elapsed() > Duration::from_secs(8)) {
-                        self.mouse_undo = None;
-                    }
-                    if let Some(what) = self.mouse_undo.as_ref().map(|(_, _, what)| *what) {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(what).color(l.second));
-                            if ui.add_enabled(!asleep, egui::Button::new("Undo")).clicked()
-                                && let Some((back, _, _)) = self.mouse_undo.take()
-                            {
-                                profiles_asked = Some(back);
-                            }
-                        });
-                        ui.ctx().request_repaint_after(Duration::from_millis(500));
                     }
                 }
                 // The five speeds in the mouse's own memory, which its DPI buttons step through.
@@ -3747,16 +3755,35 @@ impl Panel {
             });
         });
         if let Some(speeds) = speeds_asked {
+            let told = |speeds: &breakerbox_mouse::buttons::Speeds| serde_json::json!({"speeds": speeds.dpi.iter().copied().chain([u16::from(speeds.usual), u16::from(speeds.shift)]).collect::<Vec<_>>()});
+            if let Some(was) = &now.speeds {
+                crate::changes::said("mouse-memory", told(was), told(&speeds));
+            }
             self.mice.set_speeds(speeds);
         }
         if let Some(sector) = profile_asked {
             // What was being changed belonged to the other profile.
             self.mouse_speeds = None;
             self.mouse_jobs.clear();
+            if let Some(was) = now.profile {
+                crate::changes::said("mouse-memory", serde_json::json!({"profile": was}), serde_json::json!({"profile": sector}));
+            }
             self.mice.set_profile(sector);
         }
         if let Some(change) = profiles_asked {
-            self.mouse_undo = profiles_back.map(|(back, what)| (back, Instant::now(), what));
+            {
+                use crate::mouse::ProfileChange::{Make, PutBack, Remove, Rename};
+                let name_of = |sector: u16| now.profiles.iter().find(|(has, _)| *has == sector).map(|(_, name)| name.clone());
+                let (sector, after) = match &change {
+                    // A new one goes to a place only the mouse knows: removing it is on its menu.
+                    Make(_) => (None, None),
+                    Rename(sector, name) | PutBack(sector, name) => (Some(*sector), Some(name.clone())),
+                    Remove(sector) => (Some(*sector), None),
+                };
+                if let Some(sector) = sector {
+                    crate::changes::said("mouse-profiles", serde_json::json!({sector.to_string(): name_of(sector)}), serde_json::json!({sector.to_string(): after}));
+                }
+            }
             self.mouse_speeds = None;
             self.mouse_jobs.clear();
             self.mice.change_profiles(change);
@@ -3764,14 +3791,21 @@ impl Panel {
         if let Some(dpi) = dpi_asked {
             let dpi = now.range.map_or(dpi, |range| breakerbox_mouse::mind::snap(dpi, range));
             self.mouse_dpi = Some((dpi, Instant::now()));
+            if let Some(was) = now.dpi {
+                crate::changes::first_was("mouse.json", &["dpi"], was.into());
+            }
             self.mice.set_dpi(dpi);
             self.mouse_now.dpi = Some(dpi);
         }
         if let Some(rate) = rate_asked {
+            if let Some(was) = now.rate {
+                crate::changes::first_was("mouse.json", &["rate"], was.into());
+            }
             self.mice.set_rate(rate);
             self.mouse_now.rate = Some(rate);
         }
         if let Some(on) = memory_asked {
+            crate::changes::first_was("mouse.json", &["live"], (now.own_memory == Some(false)).into());
             self.mice.set_own_memory(on);
             self.mouse_now.own_memory = Some(on);
         }
@@ -4706,8 +4740,13 @@ impl Panel {
             ui.label("Save this look as");
             type_box(ui, egui::TextEdit::singleline(&mut self.look_name).desired_width(180.0).hint_text(RichText::new("Name").weak()));
             if ui.button("Save").clicked() {
-                self.note = match look::save_named(&self.dir, self.look_name.trim(), &self.theme) {
-                    Ok(()) => format!("Saved as \"{}\".", self.look_name.trim()),
+                let name = self.look_name.trim().to_string();
+                let before = look::load_named(&self.dir, &name);
+                self.note = match look::save_named(&self.dir, &name, &self.theme) {
+                    Ok(()) => {
+                        crate::changes::said("saved-looks", serde_json::json!({ &name: before }), serde_json::json!({ &name: self.theme }));
+                        format!("Saved as \"{name}\".")
+                    }
                     Err(err) => format!("Couldn't save it: {err}."),
                 };
             }
@@ -4771,6 +4810,8 @@ impl Panel {
                 ui.label(&self.start_note);
             }
         });
+        ui.add_space(14.0);
+        self.changes_tile(ui, l);
         ui.add_space(14.0);
         self.backups_tile(ui, l);
         ui.add_space(14.0);
@@ -6295,6 +6336,9 @@ impl Panel {
         }
         ctx.request_repaint_after(TICK);
 
+        crate::changes::held(ctx.input(|input| input.pointer.any_down()));
+        self.change_keys(ctx);
+        self.read_again();
         let l = look::look(&self.theme);
         // A soft light behind the page, that moves to the tab that is open.
         let whole = ctx.viewport_rect();
@@ -6364,6 +6408,8 @@ impl Panel {
                 }
             });
 
+        self.profile_window(ctx, &l);
+        self.bubbles(ctx, &l);
         // With no frame of Windows' own, the window's edges are Breakerbox's
         // to draw and to be resized by. Last in the frame, so the pointer's
         // shape at an edge wins over whatever lies under it.
@@ -6399,6 +6445,7 @@ impl Panel {
         // of a slider.
         if self.theme != self.stored && !ctx.input(|input| input.pointer.any_down()) && look::save(&self.dir, &self.theme).is_ok() {
             self.stored = self.theme;
+            crate::changes::ring();
         }
         if ctx.input(|input| input.viewport().close_requested()) && self.shots.is_none() {
             self.remember_place(ctx);

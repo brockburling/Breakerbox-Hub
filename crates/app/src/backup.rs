@@ -13,7 +13,7 @@ use std::sync::Mutex;
 /// to this moment, or it could not undo them. Left out too are pictures
 /// and the window's place.
 const FILES: &[&str] = &[
-    "look.json", "cooling.json", "case.json", "scenes.json", "effects.json", "card-fans.json", "mouse.json", "micout.json", "camera-effects.json", "camera-settings.json", "phones.json", "headsets.json", "controllers.json", "other-lights.json",
+    "look.json", "cooling.json", "case.json", "scenes.json", "effects.json", "card-fans.json", "mouse.json", "micout.json", "camera-effects.json", "camera-settings.json", "phones.json", "headsets.json", "controllers.json", "other-lights.json", "profiles.json",
     CHOICE,
 ];
 /// Folders whose files are backed up: saved looks, and VST3 plugins' settings.
@@ -58,7 +58,9 @@ pub fn chosen(dir: &Path) -> Every {
 
 pub fn choose(dir: &Path, every: Every) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    write_whole(&dir.join(CHOICE), &serde_json::to_vec_pretty(&Choice { every })?)
+    write_whole(&dir.join(CHOICE), &serde_json::to_vec_pretty(&Choice { every })?)?;
+    crate::changes::ring();
+    Ok(())
 }
 
 /// Why a backup was made.
@@ -252,6 +254,8 @@ fn restore(dir: &Path, from: &Path) -> Result<(), String> {
         }
         Ok(())
     };
+    // Changes noted before belong to the settings there were.
+    let _ = std::fs::remove_file(dir.join("changes.json"));
     put(&wanted, &before).map_err(|err| {
         let _ = put(&before, &wanted.iter().filter(|(name, _)| dir.join(name).exists()).cloned().collect::<Vec<_>>());
         err.to_string()
@@ -260,6 +264,11 @@ fn restore(dir: &Path, from: &Path) -> Result<(), String> {
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+/// The same in words, as "Dec 27, 2026, 9:05 PM".
+pub fn clock_said() -> String {
+    stamp().1
 }
 
 /// This moment by the PC's own clock, as "2026-12-27 21.05.09".

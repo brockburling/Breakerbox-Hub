@@ -45,6 +45,8 @@ pub enum Request {
     CoolingAssign { serial: String, preset: Option<u32> },
     /// Sets the lights of the fans and the cooler.
     CoolingLights { lighting: Lighting },
+    /// Takes everything that is kept about cooling and lights at once, as its file has it: for undoing a change and for profiles.
+    Settings { text: String },
     /// Sets the temperature warnings, all of them at once.
     CoolingWarnings { warnings: Vec<Warning> },
 }

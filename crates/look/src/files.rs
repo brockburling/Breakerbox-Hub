@@ -62,6 +62,14 @@ pub fn save_named(dir: &Path, name: &str, look: &ThemeSettings) -> io::Result<()
     write_swapped(&named_file(dir, name)?, look)
 }
 
+/// Forgets a saved look. One that isn't there is no trouble.
+pub fn remove_named(dir: &Path, name: &str) -> io::Result<()> {
+    match std::fs::remove_file(named_file(dir, name)?) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
 /// The saved looks' names, in order.
 pub fn list_named(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir.join("looks")) else { return Vec::new() };

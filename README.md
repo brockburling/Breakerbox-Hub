@@ -69,6 +69,8 @@ The app
 - A short walk-through the first time you open it
 - Colors, shape and size you can change
 - Settings backups, by hand or automatically
+- Undo for almost any change, with a list of the last 50
+- Profiles for sound, lights, cooling and more, to switch all at once
 
 What it needs
 

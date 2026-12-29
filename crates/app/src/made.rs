@@ -26,6 +26,7 @@ impl Made {
         if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&part, text).is_ok() {
             let _ = std::fs::rename(&part, dir.join("effects.json"));
         }
+        crate::changes::ring();
     }
 
     /// Keeps an effect under its name. `was` is the name it had when it

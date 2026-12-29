@@ -22,6 +22,7 @@ mod imports;
 mod permission;
 mod placement;
 mod plugins;
+mod profiles;
 mod remaps;
 mod scenes;
 mod platform;
@@ -29,6 +30,7 @@ mod card;
 mod closing;
 mod cardfans;
 mod case;
+mod changes;
 mod keys;
 mod lightlog;
 mod mat;
@@ -43,6 +45,7 @@ mod other_lights;
 mod vcam;
 mod strips;
 mod desk;
+mod hands;
 mod headset;
 mod soundlight;
 mod made;
@@ -166,12 +169,21 @@ fn main() {
     let mat = if test_run { None } else { mat::open() };
     let engine = Arc::new(engine::spawn_with_card(Arc::new(WindowsLister), sources, cooler, (card, memory, strips, keys, mat), Some(breakerbox_core::settings_dir())));
     let tray = tray::Tray::new().map(Rc::new);
+    platform::this_is_main();
     // Only the everyday program: Windows would bring a crashed test run
     // back as the everyday one, with the real settings.
     if !test_run {
         platform::restart_after_a_crash();
         platform::never_slowed_down();
         backup::start(breakerbox_core::settings_dir());
+        changes::start(breakerbox_core::settings_dir());
+        let profiles = profiles::Profiles::load(&breakerbox_core::settings_dir());
+        profiles::shortcuts(&profiles);
+        if let Some(tray) = &tray {
+            tray.profiles(&profiles);
+        }
+    } else if std::env::var_os("BREAKERBOX_SHOTS_CHANGES").is_some() {
+        changes::pretend();
     }
 
     // The mouse is looked after for as long as the program runs, so what
@@ -217,10 +229,11 @@ fn main() {
     }
     let card_fans = std::rc::Rc::new(if test_run { cardfans::CardFans::none() } else { cardfans::CardFans::open(breakerbox_core::settings_dir()) });
     // `--tray` (used when starting with Windows) keeps the window shut.
+    let lasting = window::Lasting { mice: mice.clone(), cams: cams.clone(), micout: micout.clone(), card_fans: card_fans.clone() };
     let mut open = shots.is_some() || !std::env::args().any(|arg| arg == "--tray");
     loop {
         if open {
-            let after = window::run(engine.clone(), tray.clone(), only.clone(), &instance, shots.clone(), test_run, window::Lasting { mice: mice.clone(), cams: cams.clone(), micout: micout.clone(), card_fans: card_fans.clone() });
+            let after = window::run(engine.clone(), tray.clone(), only.clone(), &instance, shots.clone(), test_run, lasting.clone());
             if shots.is_some() || matches!(after, window::After::Quit | window::After::Restart) {
                 break;
             }
@@ -229,11 +242,18 @@ fn main() {
         let Some(tray) = &tray else { break };
         // Going quiet: keep only the RAM the engine really uses.
         platform::hand_back_memory();
-        match platform::wait(&only, tray) {
+        let mut woken = || {
+            if profiles::waiting() {
+                lasting.tend_profiles(&engine);
+                tray.profiles(&profiles::Profiles::load(&breakerbox_core::settings_dir()));
+            }
+        };
+        match platform::wait(&only, tray, &mut woken) {
             platform::Wake::Open => open = true,
             platform::Wake::Quit => break,
         }
     }
+    drop(lasting);
     // The mouse first: it takes a moment, and when Windows is shutting down there are only seconds.
     drop(mice);
     // The plain camera has its own name again (a line or two in Windows' registry).

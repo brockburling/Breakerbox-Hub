@@ -81,6 +81,7 @@ fn keep(kept: &(Option<PathBuf>, Vec<Phone>)) {
     if std::fs::write(&part, text).is_ok() {
         let _ = std::fs::rename(&part, file);
     }
+    crate::changes::ring();
 }
 
 pub fn add(phone: Phone) {

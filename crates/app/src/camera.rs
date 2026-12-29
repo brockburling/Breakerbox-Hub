@@ -293,6 +293,7 @@ impl Effects {
         if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&part, text).is_ok() {
             let _ = std::fs::rename(&part, dir.join("camera-effects.json"));
         }
+        crate::changes::ring();
     }
 }
 
@@ -397,6 +398,7 @@ impl KeptSettings {
         if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&part, text).is_ok() {
             let _ = std::fs::rename(&part, dir.join("camera-settings.json"));
         }
+        crate::changes::ring();
     }
 
     pub fn set(&mut self, path: &str, setting: Setting, value: i32, auto: bool) {
