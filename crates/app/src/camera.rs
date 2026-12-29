@@ -495,6 +495,7 @@ impl Cameras for NoCameras {
 /// A made-up camera with the Facecam's settings, for pictures and tests.
 /// What it is set to, it then shows. The second part is the camera
 /// whose picture is being shown, if any.
+#[cfg_attr(not(debug_assertions), allow(dead_code, reason = "the last part counts pictures for the videos, which only a test build makes"))]
 pub struct Sample(pub CamerasNow, pub Option<String>, pub Effects, pub u64);
 
 impl Default for Sample {

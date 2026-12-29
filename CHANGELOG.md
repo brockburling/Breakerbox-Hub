@@ -1,5 +1,9 @@
 Breakerbox Hub changes
 
+1.1.1 (2026-12-28)
+
+- Fans on an iCUE LINK hub: speeds and colors are now sent when they change, not every second. Repeating them all the time may be what made fan lights flicker. A fan that is plugged back in gets both right away.
+
 1.1.0 (2026-12-27)
 
 - "Check for updates" on the About page opens the download page in your browser, next to the version you have. Breakerbox itself still never goes online.

@@ -61,6 +61,14 @@ pub const STEADY_PUMP: u8 = 70;
 /// go of and looked for afresh.
 pub const MISSES: u8 = 3;
 
+/// Speeds that haven't changed are told to the hub again only this often,
+/// to be safe. Lights only when they change: the fans share one wire for
+/// all of it, and the less is said on it, the less can disturb them.
+const SPEEDS_AGAIN: Duration = Duration::from_secs(10);
+/// The list of what is plugged in is read again at once when a speed or
+/// a temperature comes or goes, and otherwise this often.
+const LIST_AGAIN: Duration = Duration::from_secs(600);
+
 /// The readings that don't come from the hub.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Reads {
@@ -136,6 +144,12 @@ pub struct Keeper<T: Transport> {
     /// What is on the hub, as the last round found it: for painting the
     /// lights between rounds.
     attached: Vec<Attached>,
+    /// Which places had a speed and a temperature when the list was last
+    /// read, and when that was. `None` has it read again.
+    listed: Option<(Vec<(bool, bool)>, Instant)>,
+    /// The speeds the hub was last given, and when; and the lights.
+    sent_speeds: Option<(Vec<(u8, u8)>, Instant)>,
+    sent_lights: Option<Vec<[u8; 3]>>,
     /// When this keeper began: the clock effects run on.
     born: Instant,
 }
@@ -143,7 +157,7 @@ pub struct Keeper<T: Transport> {
 impl<T: Transport> Keeper<T> {
     /// `open` finds the hub and opens it, or says there is none.
     pub fn new(open: impl FnMut() -> Option<T> + Send + 'static) -> Keeper<T> {
-        Keeper { open: Box::new(open), hub: None, last: BTreeMap::new(), misses: 0, stumbles: 0, retaken: 0, waits: None, shown: None, lights: Lights::default(), attached: Vec::new(), born: Instant::now() }
+        Keeper { open: Box::new(open), hub: None, last: BTreeMap::new(), misses: 0, stumbles: 0, retaken: 0, waits: None, shown: None, lights: Lights::default(), attached: Vec::new(), listed: None, sent_speeds: None, sent_lights: None, born: Instant::now() }
     }
 
     /// Other waits than the hub's usual ones (for tests).
@@ -172,11 +186,17 @@ impl<T: Transport> Keeper<T> {
     /// Tells the hub to work by itself again and forgets it.
     pub fn let_go(&mut self) {
         self.attached.clear();
+        self.say_all_again();
         if let Some(mut hub) = self.hub.take() {
             let _ = hub.give_back();
         }
         self.last.clear();
         self.misses = 0;
+    }
+
+    /// Has the next round read and send everything, whatever was said before.
+    fn say_all_again(&mut self) {
+        (self.listed, self.sent_speeds, self.sent_lights) = (None, None, None);
     }
 
     /// One round. `wanted` is whether cooling is switched on in
@@ -233,12 +253,27 @@ impl<T: Transport> Keeper<T> {
         }
     }
 
-    /// Reads the hub, gives everything on it its speed, and sends the
-    /// lights again.
+    /// One go at the hub. After any trouble nothing is taken as said.
     fn work(&mut self, settings: &[FanSetting], reads: &Reads) -> Result<Status, HubError> {
+        let done = self.work_once(settings, reads);
+        if done.is_err() {
+            self.say_all_again();
+        }
+        done
+    }
+
+    /// Reads the hub, and gives everything on it its speed and its lights
+    /// where those have changed.
+    fn work_once(&mut self, settings: &[FanSetting], reads: &Reads) -> Result<Status, HubError> {
         let Some(hub) = self.hub.as_mut() else { return Ok(Status::only(Standing::NoHub)) };
-        let attached: Vec<Attached> = hub.attached()?;
         let (speeds, heats) = (hub.speeds()?, hub.temperatures()?);
+        let there: Vec<(bool, bool)> = (0..speeds.len().max(heats.len())).map(|place| (speeds.get(place).is_some_and(Option::is_some), heats.get(place).is_some_and(Option::is_some))).collect();
+        let known = self.listed.as_ref().is_some_and(|(listed, at)| *listed == there && at.elapsed() < LIST_AGAIN);
+        let attached: Vec<Attached> = if known { self.attached.clone() } else { hub.attached()? };
+        if !known {
+            // Something new may be there, with neither speed nor color yet.
+            (self.sent_speeds, self.sent_lights) = (None, None);
+        }
         let heat_of = |thing: &Attached| heats.get(thing.channel as usize).copied().flatten();
         let coolant = attached.iter().find(|thing| thing.kind == Kind::Cooler).and_then(heat_of);
 
@@ -269,10 +304,19 @@ impl<T: Transport> Keeper<T> {
         }
         if !fans.is_empty() {
             let targets: Vec<(u8, u8)> = fans.iter().map(|fan| (fan.channel, fan.percent.unwrap_or(crate::NO_READING))).collect();
-            hub.set_speeds(&targets)?;
-            // The lights are sent every round, last: whatever put them
-            // out, they are back within one round.
-            hub.set_lights(&attached, light_of(&self.lights, self.shown.as_deref(), &attached, self.born.elapsed().as_secs_f32()))?;
+            if self.sent_speeds.as_ref().is_none_or(|(sent, at)| *sent != targets || at.elapsed() >= SPEEDS_AGAIN) {
+                hub.set_speeds(&targets)?;
+                self.sent_speeds = Some((targets, Instant::now()));
+            }
+            let color = light_of(&self.lights, self.shown.as_deref(), &attached, self.born.elapsed().as_secs_f32());
+            let look: Vec<[u8; 3]> = attached.iter().flat_map(|thing| (0..thing.lights()).map(|light| color(thing, light)).collect::<Vec<_>>()).collect();
+            if self.sent_lights.as_ref() != Some(&look) {
+                hub.set_lights(&attached, color)?;
+                self.sent_lights = Some(look);
+            }
+        }
+        if !known {
+            self.listed = Some((there, Instant::now()));
         }
         self.attached = attached;
         self.last = fans.iter().filter_map(|fan| Some((fan.serial.clone(), fan.percent?))).collect();
@@ -338,6 +382,8 @@ impl<T: Transport> Keeper<T> {
             return false;
         }
         let Some(hub) = self.hub.as_mut() else { return false };
+        // What the hub shows now isn't what the last round sent.
+        self.sent_lights = None;
         hub.set_lights(&self.attached, light_of(&self.lights, self.shown.as_deref(), &self.attached, self.born.elapsed().as_secs_f32())).is_ok()
     }
 }
@@ -583,6 +629,43 @@ mod tests {
         assert!(hub.in_charge);
         assert_eq!(hub.colours.len(), (20 + 34 + 34) * 3);
         assert_eq!(hub.set.len(), 3);
+    }
+
+    #[test]
+    fn with_nothing_changed_the_hub_is_only_read() {
+        let mut bench = bench();
+        bench.keeper.round(true, None, &[], &NOTHING);
+        bench.hub.lock().unwrap().sent.clear();
+        for _ in 0..5 {
+            assert_eq!(bench.keeper.round(true, None, &[], &NOTHING).standing, Standing::InCharge);
+        }
+        {
+            let hub = bench.hub.lock().unwrap();
+            assert!(!hub.sent.iter().any(|packet| matches!(packet[3], 0x06 | 0x07)), "something was written though nothing had changed");
+            assert!(!hub.sent.iter().any(|packet| packet[3..6] == [0x0D, 0x01, 0x36]), "the list was read again");
+        }
+        // A new speed is told at once, and the lights are left be.
+        bench.keeper.round(true, None, &[fixed("FAN-A", 55)], &NOTHING);
+        let hub = bench.hub.lock().unwrap();
+        assert_eq!(hub.set[&2], 55);
+        assert!(!hub.sent.iter().any(|packet| packet[3..5] == [0x06, 0x00]));
+    }
+
+    #[test]
+    fn a_fan_that_comes_back_gets_its_speed_and_color_at_once() {
+        let mut bench = bench();
+        bench.keeper.round(true, None, &[], &NOTHING);
+        bench.hub.lock().unwrap().unplug(3);
+        assert_eq!(bench.keeper.round(true, None, &[], &NOTHING).fans.len(), 2);
+        {
+            let mut hub = bench.hub.lock().unwrap();
+            hub.plug(3, Thing::new(0x01, "FAN-B", 610, 26.0));
+            hub.set.clear();
+            hub.colours.clear();
+        }
+        assert_eq!(bench.keeper.round(true, None, &[], &NOTHING).fans.len(), 3);
+        let hub = bench.hub.lock().unwrap();
+        assert_eq!((hub.set.len(), hub.colours.len()), (3, (20 + 34 + 34) * 3));
     }
 
     #[test]

@@ -15,4 +15,9 @@ fn carry_the_runtime(what: &str) {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     carry_the_runtime("cdylib");
+    // The linker would like the library's two doors kept out of a kind of
+    // file nobody makes here. Nothing to act on, so it isn't said.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-cdylib=/IGNORE:4104");
+    }
 }
