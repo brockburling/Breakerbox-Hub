@@ -1,0 +1,28 @@
+Other people's work in Breakerbox Hub
+
+Breakerbox Hub's own code is under the MIT license (see LICENSE). These parts are not ours and keep their own licenses.
+
+Carried unchanged
+- PawnIO by namazso, a signed driver for memory lighting and processor temperature: GPL-2.0 or later. Setup offers it as an option. Its license and where its source is are in third_party/pawnio.
+- PawnIO's SmbusPIIX4, IntelMSR and AMDFamily17 modules: LGPL-2.1. Their license is in third_party/pawnio/modules, and their source is at https://github.com/namazso/PawnIO.Modules
+- usbip-win2 by Vadym Hrynchyshyn, a driver for the microphone and sound channels: BSD-2-Clause. Setup offers it as an option. Its license and where it comes from are in third_party/usbip.
+
+Voice cleanup
+- DeepFilterNet 3 by Hendrik Schroeter and others, with its model, through the deep-filter-rt library: MIT or Apache-2.0.
+
+Background blur
+- The selfie segmentation model from Google's MediaPipe, turned into the ONNX format with its numbers unchanged: Apache-2.0. Its license is in crates/camera/assets.
+
+Libraries
+- egui, eframe and winit (the window), tray-icon, serde, nvml-wrapper, png, zune-jpeg, ndarray, Microsoft's windows libraries, and what they use: MIT, Apache-2.0, Zlib, BSD, ISC, Unicode or similar licenses.
+- Symphonia (MP3, OGG and FLAC on the soundboard): MPL-2.0. Its source is at https://github.com/pdeljanov/Symphonia
+- The fonts that come with egui: Ubuntu (Ubuntu Font License), Hack (MIT and Bitstream Vera), Noto Emoji and emoji-icon-font (OFL-1.1 and MIT).
+- Cargo.lock lists every library with its exact version.
+
+Not included, used if you have them
+- AMD's Ryzen Master Monitoring SDK, NVIDIA's video effects and driver, and any VST3 plugins you install.
+
+Learned from
+How many devices are spoken to is known thanks to these open projects. Breakerbox Hub's code is its own: OpenRGB, OpenLinkHub, liquidctl, Fan Control's CorsairLink plugin, Solaar, libratbag, OpenRazer, HeadsetControl, QMK, elgato-streamdeck, the Linux kernel's controller driver, LibreHardwareMonitor, EarTrumpet and SoundSwitch.
+
+Corsair, iCUE, Logitech, G HUB, Elgato, Wave Link, Camera Hub, NVIDIA, AMD, ASRock and other names belong to their owners. Breakerbox Hub isn't made, checked or supported by any of them.

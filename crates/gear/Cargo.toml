@@ -1,0 +1,18 @@
+[package]
+name = "breakerbox-gear"
+description = "Lights on other makers' keyboards, mice, mats and headsets: how each family is spoken to."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+breakerbox-mouse = { path = "../mouse" }
+
+[target."cfg(windows)".dependencies]
+breakerbox-hid = { path = "../hid" }
+breakerbox-link = { path = "../link" }
+
+# To read back the pictures the JPEG writer makes.
+[dev-dependencies]
+zune-jpeg = "0.5"
+zune-core = "0.5"

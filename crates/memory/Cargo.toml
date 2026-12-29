@@ -1,0 +1,13 @@
+[package]
+name = "breakerbox-memory"
+description = "The lights on memory sticks, reached over the motherboard's SMBus through PawnIO."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
+
+[dev-dependencies]
+breakerbox-core = { path = "../core" }
+breakerbox-devices = { path = "../devices" }

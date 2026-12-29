@@ -1,0 +1,12 @@
+[package]
+name = "breakerbox-keyboard"
+description = "Corsair keyboards of the newer kind (the K70 PRO and its kin): their lights."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+breakerbox-core = { path = "../core" }
+breakerbox-devices = { path = "../devices" }
+breakerbox-hid = { path = "../hid" }
+breakerbox-link = { path = "../link" }

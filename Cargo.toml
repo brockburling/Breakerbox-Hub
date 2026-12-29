@@ -1,0 +1,30 @@
+# Breakerbox Hub: one small local app for the hardware on a PC (see README.md).
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "1.1.0"
+edition = "2024"
+publish = false
+
+# Small programs: the engine is meant to sit in the tray all day.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Development builds: our own code builds fast, the libraries run fast.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Picture work on every dot of a camera's picture, sixty times a second:
+# built to run fast in development builds too.
+[profile.dev.package.breakerbox-camera]
+opt-level = 3
+
+[profile.dev.package.breakerbox-vcam]
+opt-level = 3

@@ -1,0 +1,18 @@
+[package]
+name = "breakerbox-camera"
+description = "A camera's own settings (exposure, white balance and the rest), through Windows' own camera controls."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+breakerbox-core = { path = "../core" }
+# Runs the small model that finds the person (MIT or Apache-2.0). The same
+# one voice cleanup already brings along (`deep-filter-rt`), so nothing new.
+tract-onnx = { version = "0.23.12", default-features = false }
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101.0", features = ["Win32_Media_MediaFoundation", "Win32_Media_DirectShow", "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Shell"] }
+
+[dev-dependencies]
+breakerbox-devices = { path = "../devices" }

@@ -1,0 +1,9 @@
+[package]
+name = "breakerbox-vst3"
+description = "Loading a VST3 sound effect and running sound through it."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }

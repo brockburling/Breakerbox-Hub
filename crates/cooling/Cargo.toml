@@ -1,0 +1,12 @@
+[package]
+name = "breakerbox-cooling"
+description = "What each fan should do: curves, what a fan follows, and the safety rules."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+breakerbox-link = { path = "../link" }
+
+[dev-dependencies]
+breakerbox-link = { path = "../link", features = ["fake"] }

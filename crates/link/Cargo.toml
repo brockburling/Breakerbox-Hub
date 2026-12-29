@@ -1,0 +1,12 @@
+[package]
+name = "breakerbox-link"
+description = "The iCUE LINK System Hub's language: what Breakerbox says to it and how its answers are read."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# A stand-in hub that answers as the real one does, for other crates' tests.
+fake = []
+
+[dependencies]

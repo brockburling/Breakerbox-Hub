@@ -1,0 +1,18 @@
+[package]
+name = "breakerbox-sensors"
+description = "The temperatures Breakerbox can read."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+breakerbox-core = { path = "../core" }
+nvml-wrapper = "0.13.0"
+
+# For loading AMD's library from where its own installer put it, and for PawnIO.
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading"] }
+
+# For the test that asks Windows what it knows by itself, with no driver.
+[target."cfg(windows)".dev-dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Performance"] }

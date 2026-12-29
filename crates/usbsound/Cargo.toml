@@ -1,0 +1,8 @@
+[package]
+name = "breakerbox-usbsound"
+description = "A sound device made by Breakerbox itself: a USB microphone that exists only as a conversation over USB/IP."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]

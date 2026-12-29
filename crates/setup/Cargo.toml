@@ -1,0 +1,19 @@
+[package]
+name = "breakerbox-setup"
+description = "Breakerbox Setup: the installer, with Breakerbox inside it."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "Breakerbox-Setup"
+path = "src/main.rs"
+
+[dependencies]
+breakerbox-install = { path = "../install" }
+breakerbox-look = { path = "../look" }
+eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts"] }
+png = "0.18.1"
+
+[build-dependencies]
+winresource = "0.1.34"

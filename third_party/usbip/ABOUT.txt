@@ -1,0 +1,13 @@
+usbip-win2, by Vadym Hrynchyshyn: the signed drivers Breakerbox uses to make its microphone and sound channels.
+
+USBip-0.9.8.1-x64.exe is usbip-win2's own installer, version 0.9.8.1, unchanged, as downloaded on 2026-12-27 from
+https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe
+Size: 26,083,632 bytes
+SHA-256: 38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a
+(the same as Windows' package list, winget, gives for vadimgrn.usbip-win2 0.9.8.1).
+
+The installer isn't part of the source on GitHub, because of its size. To build a Setup that offers it,
+download it from the address above and save it in this folder. Without it, Setup is built without it.
+
+usbip-win2's source is at https://github.com/vadimgrn/usbip-win2 under the BSD 2-Clause License.
+LICENSE.txt is that license. Breakerbox does not change usbip-win2.

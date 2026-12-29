@@ -1,0 +1,243 @@
+//! The plugged-in ones: finding them in Windows' list and opening them.
+
+use crate::{Lit, Wire, lamps, deck, logitech, makers, nzxt, pads, razer, via};
+use breakerbox_hid::{HidDevice, Listed};
+use breakerbox_link::TransportError;
+
+struct Cable(HidDevice);
+
+fn said(err: TransportError) -> String {
+    format!("{err:?}")
+}
+
+impl Wire for Cable {
+    fn write(&mut self, report: &[u8]) -> Result<(), String> {
+        self.0.write_report(report).map_err(said)
+    }
+
+    fn read(&mut self) -> Result<Option<Vec<u8>>, String> {
+        match self.0.read_report() {
+            Ok(report) => Ok(Some(report)),
+            Err(TransportError::NoAnswer) => Ok(None),
+            Err(err) => Err(said(err)),
+        }
+    }
+
+    fn set_feature(&mut self, report: &[u8]) -> Result<(), String> {
+        self.0.set_feature(report).map_err(said)
+    }
+
+    fn get_feature(&mut self, number: u8, size: usize) -> Result<Vec<u8>, String> {
+        self.0.get_feature(number, size).map_err(said)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    Lamps(lamps::Reports),
+    Razer,
+    /// How long its messages are: written ones and feature reports.
+    Maker(usize, usize),
+    Nzxt,
+    /// A Sony controller's light bar, and how long the controller's reports are.
+    Bar(usize),
+    Via,
+    Logitech,
+}
+
+/// A plugged-in device of a family Breakerbox can light.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub path: String,
+    pub vid: u16,
+    pub pid: u16,
+    name: String,
+    family: Family,
+}
+
+/// Looks through Windows' list. Nothing is sent to any device. `skip`
+/// says which are looked after elsewhere. A device that can be reached
+/// more than one way is listed once: by its maker's way first, since
+/// that one is sure to know every light it has.
+pub fn look(skip: impl Fn(u16, u16) -> bool) -> Vec<Found> {
+    let mut found: Vec<Found> = Vec::new();
+    for listed in breakerbox_hid::list() {
+        let Some(family) = family_of(&listed).filter(|_| !skip(listed.vid, listed.pid)) else { continue };
+        let rank = |family: Family| match family {
+            Family::Razer | Family::Maker(..) | Family::Nzxt | Family::Bar(_) => 0,
+            Family::Lamps(_) => 1,
+            Family::Via => 2,
+            Family::Logitech => 3,
+        };
+        let one = Found { path: listed.path, vid: listed.vid, pid: listed.pid, name: listed.name, family };
+        match found.iter_mut().find(|has| (has.vid, has.pid) == (one.vid, one.pid)) {
+            Some(has) if rank(one.family) < rank(has.family) => *has = one,
+            Some(_) => {}
+            None => found.push(one),
+        }
+    }
+    found
+}
+
+fn family_of(listed: &Listed) -> Option<Family> {
+    if listed.vid == razer::VENDOR && razer::known(listed.pid) && listed.feature == razer::REPORT {
+        return Some(Family::Razer);
+    }
+    if makers::known(listed.vid, listed.pid, listed.usage_page, part_of(&listed.path), (listed.output, listed.feature)) {
+        return Some(Family::Maker(listed.output, listed.feature));
+    }
+    if is_pad(listed) && pads::sony(listed.vid, listed.pid).is_some() {
+        return Some(Family::Bar(listed.input));
+    }
+    if nzxt::lit(listed.vid, listed.pid) && listed.output > 1 {
+        return Some(Family::Nzxt);
+    }
+    if listed.usage_page == lamps::USAGE_PAGE {
+        return lamps::Reports::from_parts(&listed.parts).map(Family::Lamps);
+    }
+    if (listed.usage_page, listed.usage) == (via::USAGE_PAGE, via::USAGE) && listed.output == 33 {
+        return Some(Family::Via);
+    }
+    (listed.vid == logitech::VENDOR && listed.usage_page >= 0xFF00 && listed.output == logitech::REPORT && listed.input == logitech::REPORT).then_some(Family::Logitech)
+}
+
+/// The device's own number for the part of it a path leads to, which
+/// Windows writes into the path ("mi_03").
+fn part_of(path: &str) -> Option<u8> {
+    let path = path.to_lowercase();
+    let at = path.find("&mi_")? + 4;
+    u8::from_str_radix(path.get(at..at + 2)?, 16).ok()
+}
+
+/// A plugged-in headset with settings: its model, and the path of each of its ways in.
+#[derive(Clone)]
+pub struct FoundHeadset {
+    pub vid: u16,
+    pub pid: u16,
+    pub model: &'static crate::headset::Model,
+    paths: Vec<String>,
+}
+
+/// The headsets in Windows' list that Breakerbox can set. Nothing is sent to any.
+pub fn headsets() -> Vec<FoundHeadset> {
+    let listed = breakerbox_hid::list();
+    let mut found: Vec<FoundHeadset> = Vec::new();
+    for one in &listed {
+        let Some(model) = crate::headset::model(one.vid, one.pid) else { continue };
+        if found.iter().any(|has| (has.vid, has.pid) == (one.vid, one.pid)) {
+            continue;
+        }
+        let way = |(page, usage): (u16, u16)| {
+            listed
+                .iter()
+                .filter(|has| (has.vid, has.pid) == (one.vid, one.pid))
+                .find(|has| if page == 0 { has.usage_page >= 0xFF00 && (has.output > 1 || has.feature > 1) } else { (has.usage_page, has.usage) == (page, usage) })
+                .map(|has| has.path.clone())
+        };
+        // Every way it needs has to be there.
+        if let Some(paths) = model.ways.iter().map(|wanted| way(*wanted)).collect::<Option<Vec<String>>>() {
+            found.push(FoundHeadset { vid: one.vid, pid: one.pid, model, paths });
+        }
+    }
+    found
+}
+
+pub fn open_headset(found: &FoundHeadset) -> Result<crate::headset::Headset, String> {
+    let wires = found.paths.iter().map(|path| Ok(Box::new(Cable(HidDevice::open_any(path).map_err(said)?)) as Box<dyn Wire>)).collect::<Result<Vec<_>, String>>()?;
+    crate::headset::Headset::new(found.model, wires).ok_or_else(|| "part of it is missing".to_string())
+}
+
+/// Whether an entry of the list is a joystick or a gamepad.
+fn is_pad(listed: &Listed) -> bool {
+    listed.usage_page == 1 && matches!(listed.usage, 4 | 5)
+}
+
+/// How a controller is listened to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PadSort {
+    /// Sony's, and whether over the air.
+    Sony(pads::Sony, bool),
+    /// By the numbers Windows has for its buttons.
+    Plain,
+    Deck(deck::Model),
+}
+
+#[derive(Clone, Debug)]
+pub struct FoundPad {
+    pub path: String,
+    pub vid: u16,
+    pub pid: u16,
+    pub name: String,
+    pub sort: PadSort,
+}
+
+/// The game controllers and Stream Decks in Windows' list, and whether an
+/// Xbox Adaptive Controller is among those Windows takes for Xbox
+/// controllers. Those are left out: Windows has a way of its own for
+/// them. Nothing is sent to any.
+pub fn pads_here() -> (Vec<FoundPad>, bool) {
+    let (mut all, mut adaptive) = (Vec::new(), false);
+    for listed in breakerbox_hid::list() {
+        let sort = if let Some(model) = deck::model(listed.vid, listed.pid) {
+            // Newer ones list more than one part; the first is the one.
+            if all.iter().any(|has: &FoundPad| (has.vid, has.pid) == (listed.vid, listed.pid)) || listed.input < 2 {
+                continue;
+            }
+            PadSort::Deck(model)
+        } else if is_pad(&listed) {
+            if listed.path.to_lowercase().contains("ig_") {
+                adaptive |= (listed.vid, listed.pid) == (0x045E, 0x0B0A);
+                continue;
+            }
+            pads::sony(listed.vid, listed.pid).map_or(PadSort::Plain, |sony| PadSort::Sony(sony, pads::over_the_air(listed.input)))
+        } else {
+            continue;
+        };
+        let name = match (sort, listed.name.trim()) {
+            (PadSort::Sony(sony, _), _) => sony.name().to_string(),
+            (PadSort::Deck(model), _) => model.name.to_string(),
+            // Sony's one for accessibility doesn't say what it is.
+            _ if (listed.vid, listed.pid) == (pads::SONY, 0x0E5F) => "PlayStation Access controller".to_string(),
+            (_, "") => "Game controller".to_string(),
+            (_, name) => name.to_string(),
+        };
+        all.push(FoundPad { path: listed.path, vid: listed.vid, pid: listed.pid, name, sort });
+    }
+    (all, adaptive)
+}
+
+/// Opens a way to speak to a device by its path.
+pub fn open_wire(path: &str) -> Result<Box<dyn Wire>, String> {
+    Ok(Box::new(Cable(HidDevice::open_any(path).map_err(said)?)))
+}
+
+fn nzxt_listed() -> Option<Listed> {
+    breakerbox_hid::list().into_iter().find(|listed| nzxt::turns(listed.vid, listed.pid) && listed.output > 1)
+}
+
+/// Whether an NZXT cooler or fan controller is plugged in. Nothing is sent.
+pub fn nzxt_here() -> bool {
+    nzxt_listed().is_some()
+}
+
+/// Opens the NZXT cooler or fan controller, if there is one: its product number and itself.
+pub fn open_nzxt() -> Option<(u16, nzxt::Nzxt)> {
+    let listed = nzxt_listed()?;
+    let wire = Box::new(Cable(HidDevice::open_any(&listed.path).ok()?));
+    Some((listed.pid, nzxt::Nzxt::new(listed.pid, wire).ok()?))
+}
+
+/// Opens one and asks what it is. Its look isn't changed yet.
+pub fn open(found: &Found) -> Result<Box<dyn Lit>, String> {
+    let wire: Box<dyn Wire> = Box::new(Cable(HidDevice::open_any(&found.path).map_err(said)?));
+    let name = if found.name.trim().is_empty() { "Unnamed device".to_string() } else { found.name.trim().to_string() };
+    Ok(match found.family {
+        Family::Razer => Box::new(razer::Razer::new(found.pid, wire).ok_or("not a device Breakerbox knows")?),
+        Family::Maker(written, feature) => Box::new(makers::Made::new(found.vid, found.pid, (written, feature), wire)?),
+        Family::Bar(input) => Box::new(pads::Bar::new(found.vid, found.pid, input, wire)?),
+        Family::Nzxt => Box::new(nzxt::Lights::new(found.pid, wire)?),
+        Family::Lamps(reports) => Box::new(lamps::Lamps::new(name, reports, wire)?),
+        Family::Via => Box::new(via::Via::new(name, wire)?),
+        Family::Logitech => Box::new(logitech::Logitech::new(name, wire)?),
+    })
+}

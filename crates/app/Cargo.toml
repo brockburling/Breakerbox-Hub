@@ -1,0 +1,54 @@
+[package]
+name = "breakerbox-app"
+description = "Breakerbox: one program for the hardware on this PC."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# One program, shown in Task Manager as one process named Breakerbox Hub.
+# Cargo takes no space in a program's name: it is built as
+# Breakerbox-Hub.exe, and installed and packaged as "Breakerbox Hub.exe".
+[[bin]]
+name = "Breakerbox-Hub"
+path = "src/main.rs"
+
+[dependencies]
+breakerbox-core = { path = "../core" }
+breakerbox-devices = { path = "../devices" }
+breakerbox-sensors = { path = "../sensors" }
+breakerbox-cooling = { path = "../cooling" }
+breakerbox-link = { path = "../link" }
+breakerbox-hid = { path = "../hid" }
+breakerbox-nvidia = { path = "../nvidia" }
+breakerbox-amd = { path = "../amd" }
+breakerbox-memory = { path = "../memory" }
+breakerbox-node = { path = "../node" }
+breakerbox-keyboard = { path = "../keyboard" }
+breakerbox-mouse = { path = "../mouse" }
+breakerbox-camera = { path = "../camera" }
+breakerbox-vcam = { path = "../vcam" }
+breakerbox-audio = { path = "../audio" }
+breakerbox-usbsound = { path = "../usbsound" }
+breakerbox-vst3 = { path = "../vst3" }
+breakerbox-board = { path = "../board" }
+breakerbox-gear = { path = "../gear" }
+# For asking Windows' permission (stopping and starting iCUE's service).
+breakerbox-install = { path = "../install" }
+breakerbox-look = { path = "../look" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts"] }
+tray-icon = "0.28.0"
+png = "0.18.1"
+# JPEG pictures for soundboard tiles (MIT, Apache-2.0 or Zlib; already on the PC as part of the window toolkit's own needs).
+zune-jpeg = "0.5"
+zune-core = "0.5"
+# Letters on a Stream Deck's keys. Both are part of the window toolkit already.
+ab_glyph = "0.2"
+epaint_default_fonts = "=0.33.3"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_Media", "Win32_Media_Audio", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Recovery", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Win32_Security", "Win32_Security_Authorization", "Win32_UI_Controls_Dialogs"] }
+
+[build-dependencies]
+winresource = "0.1.34"

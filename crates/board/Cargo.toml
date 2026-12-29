@@ -1,0 +1,10 @@
+[package]
+name = "breakerbox-board"
+description = "A motherboard's own lights: ASRock's boards that are lit over USB (Polychrome USB)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+breakerbox-hid = { path = "../hid" }
+breakerbox-link = { path = "../link" }

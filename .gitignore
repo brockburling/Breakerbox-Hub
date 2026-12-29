@@ -1,0 +1,19 @@
+# Build output
+/target/
+/dist/
+
+# Working files and notes, kept on this PC
+/github/
+/claude-build/
+/claude-build.cmd
+/claude-build.ps1
+/CLAUDE.md
+/docs/
+/Posts and videos/
+
+# Keys and license codes never go in git
+secrets.env
+*.key
+
+# usbip-win2's installer: too big for the source (third_party/usbip/ABOUT.txt says where it is from)
+/third_party/usbip/*.exe

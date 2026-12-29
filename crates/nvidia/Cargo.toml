@@ -1,0 +1,13 @@
+[package]
+name = "breakerbox-nvidia"
+description = "Reaching the lights on an NVIDIA graphics card through the library NVIDIA's own driver installs."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+[dev-dependencies]
+breakerbox-core = { path = "../core" }
+breakerbox-devices = { path = "../devices" }
