@@ -7,19 +7,25 @@
 //! lights sit, and a way to show a color on each.
 //!
 //! What is sent lives in a device's working memory only: every family's
-//! "store this" message is left out, so moving effects wear nothing.
+//! "store this" message is left out, so moving effects wear nothing. The
+//! few that know no other way than into their memory get the steady color,
+//! and only when it changes.
 
 pub mod deck;
+pub mod gigabyte;
 pub mod headset;
 pub mod jpeg;
 mod keys;
+mod keys_more;
 pub mod lamps;
 pub mod logitech;
 pub mod makers;
 pub mod nzxt;
+pub mod pad_names;
 pub mod pads;
 pub mod pretend;
 pub mod razer;
+pub mod rongyuan;
 pub mod via;
 
 /// What carries messages to one device: a plugged-in one, or a pretend

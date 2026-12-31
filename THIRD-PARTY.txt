@@ -13,6 +13,9 @@ Voice cleanup
 Background blur
 - The selfie segmentation model from Google's MediaPipe, turned into the ONNX format with its numbers unchanged: Apache-2.0. Its license is in crates/camera/assets.
 
+Controllers
+- The names of game controllers and their buttons are taken from SDL's controller database (https://github.com/mdqinc/SDL_GameControllerDB), shortened: zlib license, Copyright (C) 1997-2025 Sam Lantinga.
+
 Libraries
 - egui, eframe and winit (the window), tray-icon, serde, nvml-wrapper, png, zune-jpeg, ndarray, Microsoft's windows libraries, and what they use: MIT, Apache-2.0, Zlib, BSD, ISC, Unicode or similar licenses.
 - Symphonia (MP3, OGG and FLAC on the soundboard): MPL-2.0. Its source is at https://github.com/pdeljanov/Symphonia

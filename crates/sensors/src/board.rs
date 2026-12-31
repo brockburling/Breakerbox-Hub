@@ -326,6 +326,10 @@ impl<P: Ports> Chip<P> {
         }
     }
 
+    pub fn base(&self) -> u16 {
+        self.base
+    }
+
     pub fn headers(&self) -> usize {
         self.headers.len()
     }
@@ -341,7 +345,10 @@ impl<P: Ports> Chip<P> {
                 .into_iter()
                 .map(|header| {
                     let rpm = chip.speed(header);
-                    let percent = header.set.and_then(|set| chip.get(set.now)).map(|now| {
+                    // Under its own curve an ITE chip leaves an old number
+                    // here that says nothing about the fan.
+                    let own_curve = chip.talk == Talk::Ite && header.set.and_then(|set| chip.get(set.mode)).is_none_or(|mode| mode & 0x80 != 0);
+                    let percent = header.set.filter(|_| !own_curve).and_then(|set| chip.get(set.now)).map(|now| {
                         let full = if chip.talk == Talk::Ite && !chip.fine { 127.0 } else { 255.0 };
                         (f32::from(now) * 100.0 / full).round().min(100.0) as u8
                     });
@@ -690,9 +697,11 @@ mod tests {
         let bench = made(0x8688, true, false, &[(0x58, 0x90), (0x0D, 0xA3), (0x18, 0x02), (0x0E, 0xFF), (0x19, 0xFF), (0x13, 0x02), (0x15, 0x82), (0x63, 0x40)]);
         let mut chip = chip(&bench, "Gigabyte", "B550");
         assert_eq!((chip.name, chip.read()[0].rpm, chip.read()[1].rpm), ("ITE IT8688E", Some(1000), Some(0)));
+        assert_eq!(chip.read()[0].percent, None, "its number means nothing under the board's own curve");
         let before = chip.before(0).unwrap();
         assert_eq!(before, Before { mode: 0x82, duty: 0x40, main: 0 });
         assert!(chip.set(0, 100));
+        assert_eq!(chip.read()[0].percent, Some(100));
         {
             let made = bench.0.lock().unwrap();
             assert_eq!((made.has[&0x13], made.has[&0x15], made.has[&0x63]), (0x03, 0x02, 255));

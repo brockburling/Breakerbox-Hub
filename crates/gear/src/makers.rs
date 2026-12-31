@@ -1,14 +1,16 @@
-//! Lit gear from SteelSeries, HyperX, Roccat, ASUS, Corsair and
-//! Redragon. Each has a table row: what it is, where in Windows' list it
+//! Lit gear from SteelSeries, HyperX, Roccat, ASUS, Corsair, Cooler
+//! Master, Cherry, Glorious, Redragon, and the many small brands whose
+//! keyboards share one board. Each has a table row: what it is, where in Windows' list it
 //! answers, and which of the ways below it is spoken to.
 //!
 //! How each is spoken to is known from the open project OpenRGB (read
-//! 2026-12-27, GPL-2.0-or-later); the code is Breakerbox's own. Only the
+//! 2026-12-27 and 2026-12-30, GPL-2.0-or-later); the code is Breakerbox's own. Only the
 //! colors shown right now are sent, and every "store this" message is
-//! left out. The one exception is Redragon's mice, which take a color no
-//! other way than into their memory: they get the steady color, seldom.
+//! left out. The exceptions take a color no other way than into their
+//! memory (`settles`): they get the steady color, only when it changes.
 
 use crate::keys::{self, Key};
+use crate::keys_more as more;
 use crate::{Kind, Lit, Wire, grid};
 
 const STEELSERIES: u16 = 0x1038;
@@ -18,6 +20,15 @@ const ROCCAT: u16 = 0x1E7D;
 const ASUS: u16 = 0x0B05;
 const CORSAIR: u16 = 0x1B1C;
 const REDRAGON: u16 = 0x04D9;
+const COOLER: u16 = 0x2516;
+const CHERRY: u16 = 0x046A;
+/// Sonix' and EVision's boards are in the keyboards of dozens of brands.
+const SONIX: u16 = 0x0C45;
+const EVISION: u16 = 0x320F;
+const ENDORFY: u16 = 0x3299;
+const TURTLE: u16 = 0x10F5;
+const SINOWEALTH: u16 = 0x258A;
+const LAVIEW: u16 = 0x22D4;
 
 /// Any page at all; and any page that is a maker's own.
 const ANY: u16 = 0;
@@ -66,6 +77,36 @@ enum Talk {
     /// Its number of lights, and whether all reds go first, then the greens.
     CorsairNew(u8, bool),
     Redragon,
+    Sensei,
+    Rival600,
+    Rival650,
+    Rival700,
+    Rival3Air,
+    Apex3,
+    Apex3Tkl,
+    ApexM,
+    ApexOld,
+    Elite2,
+    AlloyFps,
+    OriginsCore,
+    Origins2,
+    Eve,
+    AuraKeys(&'static [Key]),
+    AuraZones,
+    CoolerKeys(&'static [Key]),
+    /// Its zones.
+    CoolerMouse(u8),
+    Cooler712,
+    /// One color, kept in the keyboard; and whether Cherry's way.
+    Steady(bool),
+    /// The same boards' later ones, which show what is sent.
+    Live(&'static [Key]),
+    /// Needs its second way in, for getting ready.
+    Vulcan(&'static [Key]),
+    /// Needs its second way in, for asking.
+    Glorious,
+    GloriousAir,
+    ModelI,
 }
 use Talk::*;
 
@@ -282,7 +323,183 @@ const KNOWN: &[Row] = &[
     (REDRAGON, 0xFC40, "Redragon M921 Azzinoth", Kind::Mouse, VENDOR, Some(2), Redragon),
     (REDRAGON, 0xFC62, "Redragon M711 Cobra FPS", Kind::Mouse, VENDOR, Some(2), Redragon),
     (REDRAGON, 0xFC5E, "Redragon M901 Perdition", Kind::Mouse, VENDOR, Some(2), Redragon),
+    (STEELSERIES, 0x1720, "SteelSeries Rival 310", Kind::Mouse, VENDOR, Some(0), Sensei),
+    (STEELSERIES, 0x171E, "SteelSeries Rival 310", Kind::Mouse, VENDOR, Some(0), Sensei),
+    (STEELSERIES, 0x1736, "SteelSeries Rival 310", Kind::Mouse, VENDOR, Some(0), Sensei),
+    (STEELSERIES, 0x1832, "SteelSeries Sensei TEN", Kind::Mouse, VENDOR, Some(0), Sensei),
+    (STEELSERIES, 0x1834, "SteelSeries Sensei TEN", Kind::Mouse, VENDOR, Some(0), Sensei),
+    (STEELSERIES, 0x1722, "SteelSeries Sensei 310", Kind::Mouse, VENDOR, Some(0), Sensei),
+    (STEELSERIES, 0x1724, "SteelSeries Rival 600", Kind::Mouse, VENDOR, Some(0), Rival600),
+    (STEELSERIES, 0x172E, "SteelSeries Rival 600", Kind::Mouse, VENDOR, Some(0), Rival600),
+    (STEELSERIES, 0x172B, "SteelSeries Rival 650", Kind::Mouse, VENDOR, Some(0), Rival650),
+    (STEELSERIES, 0x1726, "SteelSeries Rival 650", Kind::Mouse, VENDOR, Some(0), Rival650),
+    (STEELSERIES, 0x1700, "SteelSeries Rival 700", Kind::Mouse, ANY, Some(0), Rival700),
+    (STEELSERIES, 0x1730, "SteelSeries Rival 710", Kind::Mouse, ANY, Some(0), Rival700),
+    (STEELSERIES, 0x1830, "SteelSeries Rival 3 Wireless", Kind::Mouse, 0xFFC0, Some(3), Rival3Air),
+    (STEELSERIES, 0x161A, "SteelSeries Apex 3", Kind::Keyboard, ANY, Some(3), Apex3),
+    (STEELSERIES, 0x1622, "SteelSeries Apex 3 TKL", Kind::Keyboard, 0xFFC0, Some(1), Apex3Tkl),
+    (STEELSERIES, 0x0616, "SteelSeries Apex M750", Kind::Keyboard, ANY, Some(2), ApexM),
+    (STEELSERIES, 0x1202, "SteelSeries Apex", Kind::Keyboard, ANY, Some(0), ApexOld),
+    (STEELSERIES, 0x1206, "SteelSeries Apex 350", Kind::Keyboard, ANY, Some(0), ApexOld),
+    (KINGSTON, 0x1711, "HyperX Alloy Elite 2", Kind::Keyboard, ANY, None, Elite2),
+    (HP, 0x058F, "HyperX Alloy Elite 2", Kind::Keyboard, ANY, None, Elite2),
+    (KINGSTON, 0x16BE, "HyperX Alloy Elite RGB", Kind::Keyboard, 0xFF01, Some(2), AlloyFps),
+    (KINGSTON, 0x16DC, "HyperX Alloy FPS RGB", Kind::Keyboard, 0xFF01, Some(2), AlloyFps),
+    (KINGSTON, 0x16E6, "HyperX Alloy Origins Core", Kind::Keyboard, ANY, Some(2), OriginsCore),
+    (HP, 0x098F, "HyperX Alloy Origins Core", Kind::Keyboard, ANY, Some(2), OriginsCore),
+    (HP, 0x0CC2, "HyperX Origins 2 65", Kind::Keyboard, ANY, Some(3), Origins2),
+    (HP, 0x08C2, "HyperX Eve 1800", Kind::Keyboard, ANY, Some(2), Eve),
+    (ASUS, 0x190C, "ASUS ROG Strix Scope TKL", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE_TKL)),
+    (ASUS, 0x1954, "ASUS ROG Strix Scope TKL", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE_TKL)),
+    (ASUS, 0x1A05, "ASUS ROG Strix Scope RX TKL Wireless Deluxe", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE_TKL)),
+    (ASUS, 0x19D0, "ASUS ROG Strix Scope NX TKL Moonlight White", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE_TKL)),
+    (ASUS, 0x1A83, "ASUS ROG Azoth", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_AZOTH)),
+    (ASUS, 0x1A85, "ASUS ROG Azoth", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_AZOTH)),
+    (ASUS, 0x184D, "ASUS ROG Claymore", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_CLAYMORE)),
+    (ASUS, 0x193C, "ASUS ROG Falchion", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_FALCHION)),
+    (ASUS, 0x193E, "ASUS ROG Falchion", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_FALCHION)),
+    (ASUS, 0x1875, "ASUS ROG Strix Flare", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_FLARE)),
+    (ASUS, 0x18CF, "ASUS ROG Strix Flare", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_FLARE)),
+    (ASUS, 0x18AF, "ASUS ROG Strix Flare", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_FLARE)),
+    (ASUS, 0x19FC, "ASUS ROG Strix Flare II Animate", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_FLARE_2_ANIMATE)),
+    (ASUS, 0x19FE, "ASUS ROG Strix Flare II", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_FLARE_2)),
+    (ASUS, 0x18F8, "ASUS ROG Strix Scope", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE)),
+    (ASUS, 0x1951, "ASUS ROG Strix Scope RX", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE)),
+    (ASUS, 0x1B12, "ASUS ROG Strix Scope RX", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE)),
+    (ASUS, 0x19F6, "ASUS ROG Strix Scope NX Wireless Deluxe", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE)),
+    (ASUS, 0x19F8, "ASUS ROG Strix Scope NX Wireless Deluxe", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE)),
+    (ASUS, 0x1AB3, "ASUS ROG Strix Scope II", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE_2)),
+    (ASUS, 0x1AB5, "ASUS ROG Strix Scope II RX", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE_2)),
+    (ASUS, 0x1AAE, "ASUS ROG Strix Scope II 96 Wireless", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE_2_96)),
+    (ASUS, 0x1B78, "ASUS ROG Strix Scope II 96 RX Wireless", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_SCOPE_2_96_RX)),
+    (ASUS, 0x1945, "ASUS TUF Gaming K1", Kind::Keyboard, 0xFF00, Some(2), AuraZones),
+    (ASUS, 0x194B, "ASUS TUF Gaming K3", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_K7)),
+    (ASUS, 0x1B30, "ASUS TUF Gaming K3 Gen II", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_K3_2)),
+    (ASUS, 0x1899, "ASUS TUF Gaming K5", Kind::Keyboard, 0xFF00, Some(2), AuraZones),
+    (ASUS, 0x18AA, "ASUS TUF Gaming K7", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_K7)),
+    (ASUS, 0x1C5E, "ASUS TUF Gaming K3 Gen II", Kind::Keyboard, 0xFF00, Some(1), AuraKeys(more::ASUS_K3_2)),
+    (COOLER, 0x0069, "Cooler Master MK850", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::MK850)),
+    (COOLER, 0x0159, "Cooler Master SK620", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::SK620)),
+    (COOLER, 0x0157, "Cooler Master SK620", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::SK620)),
+    (COOLER, 0x014B, "Cooler Master SK622", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::SK620)),
+    (COOLER, 0x0149, "Cooler Master SK622", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::SK620)),
+    (COOLER, 0x0089, "Cooler Master SK630", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::SK630)),
+    (COOLER, 0x008D, "Cooler Master SK650", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::SK650)),
+    (COOLER, 0x015D, "Cooler Master SK652", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::SK652)),
+    (COOLER, 0x01AB, "Cooler Master SK653", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::SK650)),
+    (COOLER, 0x008F, "Cooler Master MK730", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::MK730)),
+    (COOLER, 0x0067, "Cooler Master MK750", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::MK750)),
+    (COOLER, 0x009F, "Cooler Master CK530", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::CK530)),
+    (COOLER, 0x0147, "Cooler Master CK530 V2", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::CK530_2)),
+    (COOLER, 0x0145, "Cooler Master CK550 V2", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::CK550_2)),
+    (COOLER, 0x007F, "Cooler Master CK550", Kind::Keyboard, 0xFF00, Some(1), CoolerKeys(more::CK552)),
+    (COOLER, 0x0065, "Cooler Master MM530", Kind::Mouse, 0xFF00, Some(1), CoolerMouse(3)),
+    (COOLER, 0x0101, "Cooler Master MM711", Kind::Mouse, 0xFF00, Some(1), CoolerMouse(2)),
+    (COOLER, 0x0141, "Cooler Master MM720", Kind::Mouse, 0xFF00, Some(1), CoolerMouse(2)),
+    (COOLER, 0x0165, "Cooler Master MM730", Kind::Mouse, 0xFF00, Some(1), CoolerMouse(2)),
+    (COOLER, 0x0169, "Cooler Master MM712", Kind::Mouse, 0xFF0A, Some(3), Cooler712),
+    (CHERRY, 0x0077, "Cherry MX Board 3.0S FL NBL", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x0079, "Cherry MX Board 3.0S FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x0083, "Cherry MX Board 3.0S FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00AB, "Cherry MX 1.0 FL BL", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00AC, "Cherry MX Board 1.0 TKL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00B7, "Cherry MX Board 8.0 TKL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00BB, "Cherry MX Board 10.0 FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00C3, "Cherry G80-3000 TKL NBL", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x01A6, "Cherry MX Board 2.0S FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00C4, "Cherry MX Board 2.0S FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00CE, "Cherry MX Board 2.0S FL NBL", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00C5, "Cherry G80-3000 TKL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00C7, "Cherry MV Board 3.0 FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00C9, "Cherry CCF MX 8.0 TKL BL", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00CA, "Cherry CCF MX 1.0 TKL BL", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00CB, "Cherry CCF MX 1.0 TKL NBL", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00CD, "Cherry G80-3000 TKL NBL", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00D2, "Cherry MX 1.0 FL NBL", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00D3, "Cherry MX 1.0 FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00DD, "Cherry G80-3000N TKL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00E0, "Cherry G80-3000N TKL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00DE, "Cherry G80-3000N FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00E1, "Cherry G80-3000N FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00DF, "Cherry MX Board 10.0N FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (CHERRY, 0x00E2, "Cherry MX Board 10.0N FL RGB", Kind::Keyboard, 0xFF1C, Some(1), Steady(true)),
+    (SONIX, 0x5004, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (SONIX, 0x5104, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (SONIX, 0x5204, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (SONIX, 0x652F, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (SONIX, 0x7672, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (SONIX, 0x7698, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (SONIX, 0x8513, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (SONIX, 0x8520, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (EVISION, 0x5000, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (EVISION, 0x502A, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (EVISION, 0x505B, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (EVISION, 0x5078, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (EVISION, 0x5064, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (EVISION, 0x5084, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Steady(false)),
+    (EVISION, 0x5041, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Live(more::EVISION_2)),
+    (EVISION, 0x5055, "RGB keyboard", Kind::Keyboard, 0xFF1C, Some(1), Live(more::EVISION_2_75)),
+    (EVISION, 0x50F6, "KeebMonkey WK870", Kind::Keyboard, 0xFF1C, Some(1), Live(more::WK870)),
+    (ENDORFY, 0x0012, "Endorfy Omnis", Kind::Keyboard, 0xFF1C, Some(1), Live(more::ENDORFY)),
+    (ROCCAT, 0x3124, "Roccat Magma", Kind::Keyboard, 0xFF00, Some(3), Vulcan(more::MAGMA)),
+    (ROCCAT, 0x69A0, "Roccat Magma Mini", Kind::Keyboard, 0xFF00, Some(3), Vulcan(more::MAGMA)),
+    (ROCCAT, 0x314C, "Roccat Pyro", Kind::Keyboard, 0xFF00, Some(3), Vulcan(more::PYRO)),
+    (ROCCAT, 0x307A, "Roccat Vulcan 100 Aimo", Kind::Keyboard, 0x01, Some(3), Vulcan(more::VULCAN)),
+    (ROCCAT, 0x3098, "Roccat Vulcan 120 Aimo", Kind::Keyboard, 0x01, Some(3), Vulcan(more::VULCAN)),
+    (ROCCAT, 0x2FEE, "Roccat Vulcan TKL", Kind::Keyboard, 0x01, Some(3), Vulcan(more::VULCAN_TKL)),
+    (ROCCAT, 0x30F7, "Roccat Vulcan Pro", Kind::Keyboard, 0xFF00, Some(3), Vulcan(more::PYRO)),
+    (ROCCAT, 0x311A, "Roccat Vulcan TKL Pro", Kind::Keyboard, 0xFF00, Some(3), Vulcan(more::VULCAN_TKL)),
+    (ROCCAT, 0x2F4E, "Roccat Vulcan II", Kind::Keyboard, 0xFF00, Some(3), Vulcan(more::VULCAN_2)),
+    (ROCCAT, 0x2EE2, "Roccat Vulcan II Max", Kind::Keyboard, 0xFF00, Some(3), Vulcan(more::VULCAN_2_MAX)),
+    (ROCCAT, 0x2F09, "Roccat Vulcan II Mini", Kind::Keyboard, 0xFF00, Some(3), Vulcan(more::VULCAN_2_MINI)),
+    (TURTLE, 0x501B, "Turtle Beach Vulcan II", Kind::Keyboard, 0xFF00, Some(3), Vulcan(more::VULCAN_2)),
+    (TURTLE, 0x5023, "Turtle Beach Vulcan II TKL", Kind::Keyboard, 0x01, Some(3), Vulcan(more::VULCAN_TKL)),
+    (TURTLE, 0x5001, "Turtle Beach Vulcan II TKL Pro", Kind::Keyboard, 0xFF00, Some(4), Vulcan(more::VULCAN_2_TKL_PRO)),
+    (TURTLE, 0x5024, "Turtle Beach Magma", Kind::Keyboard, 0xFF00, Some(3), Vulcan(more::MAGMA)),
+    (SINOWEALTH, 0x0036, "Glorious Model O", Kind::Mouse, 0xFF00, None, Glorious),
+    (SINOWEALTH, 0x0033, "Glorious Model D", Kind::Mouse, 0xFF00, None, Glorious),
+    (SINOWEALTH, 0x0029, "Everest GT-100", Kind::Mouse, 0xFF00, None, Glorious),
+    (SINOWEALTH, 0x2022, "Glorious Model O Wireless", Kind::Mouse, VENDOR, None, GloriousAir),
+    (SINOWEALTH, 0x2011, "Glorious Model O Wireless", Kind::Mouse, VENDOR, None, GloriousAir),
+    (SINOWEALTH, 0x2023, "Glorious Model D Wireless", Kind::Mouse, VENDOR, None, GloriousAir),
+    (SINOWEALTH, 0x2012, "Glorious Model D Wireless", Kind::Mouse, VENDOR, None, GloriousAir),
+    (LAVIEW, 0x1503, "Glorious Model I", Kind::Mouse, 0xFF01, Some(1), ModelI),
 ];
+
+/// The least room a device's own part has for what it is sent. Others of
+/// its parts can look the same but for this.
+fn fits(talk: Talk, (written, feature): (usize, usize)) -> bool {
+    match talk {
+        Glorious => feature >= GLORIOUS_ALL,
+        GloriousAir | Elite2 => feature == 65,
+        ModelI => feature == 64,
+        AlloyFps => feature == 264,
+        ApexM => feature == 513,
+        Rival700 => feature == 579,
+        Vulcan(_) | OriginsCore | Origins2 | Eve | AuraKeys(_) | AuraZones | CoolerKeys(_) | CoolerMouse(_) => written >= 64,
+        Steady(_) | Live(_) => written == 64,
+        Apex3 | ApexOld => written >= 33,
+        _ => true,
+    }
+}
+
+/// The second way into a device that needs two: whether this entry of
+/// Windows' list is it.
+pub fn second(vid: u16, pid: u16, page: u16, part: Option<u8>, feature: usize) -> bool {
+    let Some(row) = KNOWN.iter().find(|row| (row.0, row.1) == (vid, pid)) else { return false };
+    match row.6 {
+        Vulcan(_) => {
+            let wanted = match pid {
+                0x307A | 0x3098 | 0x2FEE | 0x5023 => 0x0B,
+                0x5001 => 0x01,
+                _ => 0xFF01,
+            };
+            page == wanted && part.is_none_or(|part| part == 1) && feature > 1
+        }
+        Glorious => page == 0xFF00 && feature == GLORIOUS_ASK,
+        _ => false,
+    }
+}
 
 /// Whether this entry of Windows' list is the part of a known device
 /// that takes its colors. `part` is the device's own number for it.
@@ -296,6 +513,7 @@ pub fn known(vid: u16, pid: u16, page: u16, part: Option<u8>, sizes: (usize, usi
             }
             && (row.5.is_none() || part.is_none() || row.5 == part)
             && sizes.0.max(sizes.1) > 1
+            && fits(row.6, sizes)
     })
 }
 
@@ -319,6 +537,8 @@ fn padded(size: usize, start: &[u8]) -> Vec<u8> {
 
 pub struct Made {
     wire: Box<dyn Wire>,
+    /// The second way in, for the few that need it.
+    other: Option<Box<dyn Wire>>,
     row: &'static Row,
     talk: Talk,
     spots: Vec<(f32, f32)>,
@@ -328,6 +548,8 @@ pub struct Made {
     door: u8,
     /// An ASUS board's own lights, and its headers for strips.
     board: (u8, u8),
+    /// Roccat's keyboards: whether lengths are said high byte first.
+    high_first: bool,
 }
 
 /// Lights on a header that says nothing about what hangs on it.
@@ -340,6 +562,32 @@ fn on_grid(keys: &[Key], count: usize) -> Vec<(f32, f32)> {
         .map(|light| keys.iter().find(|key| usize::from(key.0) == light).map_or((0.5, 0.0), |key| (f32::from(key.1) / f32::from(wide), f32::from(key.2) / f32::from(high))))
         .collect()
 }
+
+/// One light for each key, in the order of the list.
+fn by_keys(keys: &[Key]) -> Vec<(f32, f32)> {
+    let wide = keys.iter().map(|key| key.1).max().unwrap_or(1).max(1);
+    let high = keys.iter().map(|key| key.2).max().unwrap_or(1).max(1);
+    keys.iter().map(|key| (f32::from(key.1) / f32::from(wide), f32::from(key.2) / f32::from(high))).collect()
+}
+
+/// The keys' colors, each at its light's own number.
+fn by_number(keys: &[Key], colors: &[[u8; 3]]) -> Vec<[u8; 3]> {
+    let mut all = vec![[0; 3]; keys.iter().map(|key| usize::from(key.0) + 1).max().unwrap_or(0)];
+    for (key, color) in keys.iter().zip(colors) {
+        all[usize::from(key.0)] = *color;
+    }
+    all
+}
+
+/// Where SteelSeries' later Rivals have their lights: the wheel, the
+/// logo, then left and right in turn, from the front.
+const RIVAL_ZONES: [(f32, f32); 8] = [(0.5, 0.0), (0.5, 1.0), (0.0, 0.2), (1.0, 0.2), (0.0, 0.5), (1.0, 0.5), (0.0, 0.8), (1.0, 0.8)];
+
+/// Glorious' settings, all in one report, how much of it is theirs, and
+/// the length of the report that asks for it.
+const GLORIOUS_ALL: usize = 520;
+const GLORIOUS_OWN: usize = 167;
+const GLORIOUS_ASK: usize = 6;
 
 /// Corsair's newer keyboards number their lights by the key's USB
 /// number, with the shifts and their like at 105, and extras above.
@@ -364,16 +612,16 @@ fn corsair_new_spot(light: usize) -> (f32, f32) {
 }
 
 impl Made {
-    pub fn new(vid: u16, pid: u16, sizes: (usize, usize), wire: Box<dyn Wire>) -> Result<Made, String> {
+    pub fn new(vid: u16, pid: u16, sizes: (usize, usize), wire: Box<dyn Wire>, other: Option<Box<dyn Wire>>) -> Result<Made, String> {
         let row = KNOWN.iter().find(|row| (row.0, row.1) == (vid, pid)).ok_or("not a device Breakerbox knows")?;
-        let mut made = Made { wire, row, talk: row.6, spots: Vec::new(), sizes, door: 0x22, board: (0, 0) };
+        let mut made = Made { wire, other, row, talk: row.6, spots: Vec::new(), sizes, door: 0x22, board: (0, 0), high_first: false };
         made.ready()?;
         made.spots = match made.talk {
             Aerox3 | Aerox5 | AeroxAir(_) => vec![(0.5, 0.0), (0.5, 0.5), (0.5, 1.0)],
             Rival3 => vec![(0.5, 0.0), (0.5, 0.35), (0.5, 0.7), (0.5, 1.0)],
             Rival5 => grid(1, 10),
-            Rival100 | Haste | Core | KoneAir | Redragon => vec![(0.5, 0.5)],
-            Rival300 | Dart | Raid => vec![(0.5, 1.0), (0.5, 0.2)],
+            Rival100 | Haste | Core | KoneAir | Redragon | Rival3Air | Cooler712 | Steady(_) | Glorious | GloriousAir | ModelI => vec![(0.5, 0.5)],
+            Rival300 | Dart | Raid | Sensei | Rival700 => vec![(0.5, 1.0), (0.5, 0.2)],
             Qck | Sense => vec![(0.0, 0.5), (1.0, 0.5)],
             Apex(_) => {
                 let room = (made.sizes.1.max(65) - 3) / 4;
@@ -391,6 +639,20 @@ impl Made {
                 grid(1, made.board.0.into()).into_iter().chain(strips).collect()
             }
             CorsairZones => grid(1, 3),
+            Rival600 | Rival650 => RIVAL_ZONES.to_vec(),
+            Apex3 | Eve => grid(1, 10),
+            Apex3Tkl => grid(1, 8),
+            // The letters, the numbers at the side, the top row, the extra keys, the logo.
+            ApexOld => vec![(0.35, 0.6), (0.95, 0.6), (0.4, 0.1), (0.0, 0.5), (0.5, 0.0)],
+            AuraZones => grid(1, 5),
+            CoolerMouse(3) => vec![(0.5, 0.0), (0.5, 1.0), (0.5, 0.5)],
+            CoolerMouse(_) => vec![(0.5, 0.0), (0.5, 1.0)],
+            ApexM => by_keys(more::APEX_M),
+            Elite2 => by_keys(more::ELITE_2),
+            AlloyFps => by_keys(more::ALLOY_FPS),
+            OriginsCore => by_keys(more::ORIGINS_CORE),
+            Origins2 => by_keys(more::ORIGINS_2),
+            AuraKeys(keys) | CoolerKeys(keys) | Live(keys) | Vulcan(keys) => by_keys(keys),
             CorsairMouse => grid(1, 15),
             CorsairNew(lights, _) if lights < 20 => grid(1, lights.into()),
             CorsairNew(lights, _) => (0..usize::from(lights)).map(corsair_new_spot).collect(),
@@ -428,6 +690,12 @@ impl Made {
             }
         }
         Ok(None)
+    }
+
+    /// Whether it keeps the color it is given in its own memory, and so
+    /// gets the steady one, seldom.
+    fn settles(&self) -> bool {
+        matches!(self.talk, Redragon | Steady(_) | Glorious | GloriousAir | ModelI)
     }
 
     /// Corsair's newer ones: who is spoken to, wired.
@@ -488,8 +756,62 @@ impl Made {
                 }
                 self.tell(vec![Ask(padded(size, &[0, mark, 0x05, 0x01, 0x00]))])
             }
+            Rival3Air => self.tell(vec![Feature(padded(64, &[0, 0x2D])), Write(padded(64, &[0, 0x23, 0x0A]))]),
+            Apex3Tkl => self.tell(vec![Write(padded(65, &[0, 0x23, 0x10]))]),
+            ApexM => self.tell(vec![Feature(padded(513, &[0, 0, 0, 0, 1, 0, 0x85])), Feature(padded(513, &[0, 0, 0, 0, 3, 1, 0, 0xFF])), Feature(padded(513, &[0, 0, 0, 0, 1, 0, 0x85, 0xFF]))]),
+            OriginsCore => self.tell(vec![Write(padded(65, &[0, 0xA7, 0, 0, 1, 0xFF]))]),
+            // Only the Claymore has to be asked for its keys.
+            AuraKeys(_) if self.row.1 == 0x184D => self.tell(vec![Write(padded(65, &[0, 0x41, 0x03])), Rest(20)]),
+            CoolerMouse(zones) => {
+                let mut bytes = padded(65, &[0, 0x51, if zones == 3 { 0x2C } else { 0x2B }, 0, 0, 0xB0, 0, 0x20, 0xFF, 0xFF, 0xFF]);
+                bytes[17..].fill(0xFF);
+                self.tell(vec![Ask(padded(65, &[0, 0x41, 0x80])), Ask(padded(65, &[0, 0x51, 0x30])), Ask(bytes), Ask(padded(65, &[0, 0x51, 0x28, 0, 0, 0xB0]))])
+            }
+            Cooler712 => self.tell(vec![Write(padded(65, &[0, 0x5A, 0x81, 0x02]))]),
+            Vulcan(_) => self.vulcan_ready(),
+            Glorious => self.glorious_settings().map(|_| ()),
             _ => Ok(()),
         }
+    }
+
+    /// Roccat's keyboards get ready by their second way in: their firmware
+    /// is asked, then they are told that the PC has the lights.
+    fn vulcan_ready(&mut self) -> Result<(), String> {
+        let pid = self.row.1;
+        let first = matches!(pid, 0x307A | 0x3098 | 0x2FEE | 0x5023);
+        let way = self.other.as_mut().ok_or("its second part is missing")?;
+        let (number, size) = if first { (0x0F, 8) } else { (0x09, 9) };
+        if let Ok(said) = way.get_feature(number, size)
+            && let Some(version) = said.get(2)
+        {
+            self.high_first = pid != 0x2F09 && version / 100 >= 1 && version % 100 >= 16;
+        }
+        // It says when it is done with what it was told before.
+        let settle = |way: &mut Box<dyn Wire>| {
+            for _ in 0..40 {
+                match way.get_feature(0x04, if first { 3 } else { 4 }) {
+                    Ok(said) if said.get(1) != Some(&1) => std::thread::sleep(std::time::Duration::from_millis(25)),
+                    _ => return,
+                }
+            }
+        };
+        way.set_feature(&vulcan_start(pid))?;
+        settle(way);
+        way.set_feature(if first { &[0x15, 0, 1] } else { &[0x0E, 0x05, 1, 0, 0] })?;
+        settle(way);
+        Ok(())
+    }
+
+    /// Glorious' settings as the mouse has them now, its speeds included:
+    /// a color is changed among them, and the rest goes back as it was.
+    fn glorious_settings(&mut self) -> Result<Vec<u8>, String> {
+        const EFFECTS: u8 = 0x0A;
+        let ask = self.other.as_mut().unwrap_or(&mut self.wire);
+        ask.set_feature(&padded(GLORIOUS_ASK, &[0x05, 0x11]))?;
+        let said = self.wire.get_feature(0x04, GLORIOUS_ALL)?;
+        // Anything that doesn't look like settings is never sent back.
+        let sound = said.len() >= GLORIOUS_ALL && said[0] == 0x04 && said[0x35] <= EFFECTS && said[0x0A..0x35].iter().any(|byte| *byte != 0);
+        if sound { Ok(said) } else { Err("the mouse's answer isn't one Breakerbox knows".into()) }
     }
 
     fn firmware(&mut self) -> Result<Option<[u16; 3]>, String> {
@@ -639,6 +961,92 @@ impl Made {
                 // The color, then: lit, no speed, steady.
                 vec![write(0x0449, &[&color(0)[..], &[1, 0, 2]].concat()), Feature(padded(16, &[0x02, 0xF1, 0x02, 0x04]))]
             }
+            Sensei => [0, 1]
+                .into_iter()
+                .zip(colors)
+                .map(|(zone, color)| {
+                    let mut bytes = padded(65, &[0, 0x5B, 0, zone]);
+                    (bytes[0x14], bytes[0x1C]) = (1, 1);
+                    bytes[0x1D..0x20].copy_from_slice(color);
+                    bytes[0x20..0x23].copy_from_slice(color);
+                    Write(bytes)
+                })
+                .collect(),
+            Rival600 => (0..8).map(|zone| Write(padded(65, &[&[0, 0x1C, 0x27, 0, 1 << zone][..], &color(zone)].concat()))).collect(),
+            Rival650 => (0..8).flat_map(|zone| rival_650(0x10 + zone as u8, color(zone))).collect(),
+            Rival700 => [0, 1]
+                .into_iter()
+                .zip(colors)
+                .map(|(zone, color)| {
+                    let mut bytes = padded(579, &[&[0, 0x05, 0, zone][..], color].concat());
+                    (bytes[0x0C], bytes[0x0D]) = (zone, 1);
+                    Feature(bytes)
+                })
+                .collect(),
+            Rival3Air => vec![Write(padded(64, &[&[0, 0x13, 1][..], &color(0)].concat()))],
+            Apex3 => vec![Write(padded(33, &[0, 0x0A, 0, 0x64])), Write(padded(33, &[&[0, 0x0B, 0][..], &flat(colors)].concat()))],
+            Apex3Tkl => vec![Write(padded(65, &[&[0, 0x21, 0xFF][..], &flat(colors)].concat()))],
+            ApexM => vec![Feature(padded(513, &[&[0, 0, 0, 1, 0x8E, 1, 3, 6, 0x16][..], &flat(&by_number(more::APEX_M, colors))].concat()))],
+            // Each zone's color with how bright it is, 8 at most.
+            ApexOld => vec![Write(padded(33, &[&[0, 0x07, 0][..], &colors.iter().flat_map(|[red, green, blue]| [*red, *green, *blue, 8]).collect::<Vec<u8>>()].concat()))],
+            Elite2 => {
+                let mut all = in_sixteens(9, &by_number(more::ELITE_2, colors));
+                all[0] = Feature(padded(65, &[0, 0x04, 0xF2]));
+                all
+            }
+            AlloyFps => (0..3)
+                .flat_map(|part| {
+                    let mut bytes = padded(264, &[0x07, 0x16, part as u8 + 1, 0xA0]);
+                    for (key, color) in more::ALLOY_FPS.iter().zip(colors) {
+                        bytes[usize::from(key.0)] = color[part];
+                    }
+                    [Feature(bytes), Rest(10)]
+                })
+                .collect(),
+            OriginsCore => {
+                // Sixes of greens, reds and blues, two sixes to a block.
+                let mut bytes = [0u8; 380];
+                for (key, [red, green, blue]) in more::ORIGINS_CORE.iter().zip(colors) {
+                    let light = usize::from(key.0);
+                    let at = light / 12 * 48 + light / 6 % 2 * 8 + light % 6;
+                    (bytes[at], bytes[at + 16], bytes[at + 32]) = (*green, *red, *blue);
+                }
+                bytes.chunks(60).enumerate().map(|(piece, some)| Write(padded(65, &[&[0, 0xA2, piece as u8, 0, some.len() as u8][..], some].concat()))).collect()
+            }
+            Origins2 => hyper_twenties(4, &by_number(more::ORIGINS_2, colors)),
+            Eve => hyper_twenties(1, colors),
+            AuraKeys(keys) => aura_keys(keys.iter().map(|key| key.0).zip(colors.iter().copied())),
+            AuraZones => aura_keys(colors.iter().map(|color| (0, *color))),
+            CoolerKeys(keys) => cooler_keys(self.row.1, &by_number(keys, colors)),
+            CoolerMouse(zones) => {
+                // The later ones have the wheel first, the MM530 its buttons.
+                let order: &[usize] = if zones == 3 { &[2, 1, 0] } else { &[0, 1] };
+                vec![Ask(padded(65, &[&[0, 0x51, 0xA8, 0, 0][..], &order.iter().flat_map(|zone| color(*zone)).collect::<Vec<u8>>()].concat()))]
+            }
+            Cooler712 => vec![Write(padded(65, &[&[0, 0x5A, 0x81, 0x03][..], &color(0)].concat()))],
+            Steady(cherry) => {
+                let [red, green, blue] = color(0);
+                // Steady, brightest, some speed, no direction, not random.
+                vec![if cherry { evision(0x06, 0, 0x55, &[0, 3, 4, 3, 0, 0, red, green, blue]) } else { evision(0x06, 0, 0, &[6, 4, 3, 0, 0, red, green, blue]) }]
+            }
+            Live(keys) => flat(&by_number(keys, colors)).chunks(56).enumerate().map(|(piece, some)| evision(0x12, piece as u16 * 56, 0, some)).collect(),
+            Vulcan(keys) => vulcan(self.row.1, self.high_first, &by_number(keys, colors)),
+            // Told by `show`, which needs its settings.
+            Glorious => Vec::new(),
+            GloriousAir => {
+                let [red, green, blue] = color(0);
+                // All dark is taken for "no color": the least red stands in for it.
+                let red = if [red, green, blue] == [0; 3] { 1 } else { red };
+                let bright = |cable: u8| Feature(padded(65, &[0, 0, 0, 2, 2, 2, 2, cable, 0xFF]));
+                vec![Feature(padded(65, &[0, 0, 0, 2, 5, 2, 0, 1, 0xFF, 4, 0, 9, red, green, blue])), Rest(50), bright(1), Rest(50), bright(0)]
+            }
+            ModelI => {
+                let mut bytes = padded(64, &[0xA1, 0x0C, 0, 0, 0, 1]);
+                bytes[16] = 1;
+                bytes[17..20].copy_from_slice(&color(0));
+                (bytes[56], bytes[58]) = (64, 32);
+                vec![Feature(bytes)]
+            }
         }
     }
 
@@ -655,6 +1063,146 @@ impl Made {
         all.push(ask(&[0, mark, 0x05, 0x01, 0x00]));
         all
     }
+}
+
+/// SteelSeries' Rival 650: four messages for one zone.
+fn rival_650(zone: u8, color: [u8; 3]) -> [Say; 4] {
+    let mut look = padded(61, &[0, 0x03, 0, 0, 0, 0x30, 0, 0x10, 0x27]);
+    for (at, value) in [(0x17, 1), (0x1F, 4), (0x23, 0xFF), (0x28, 0xFF), (0x2A, 0x54), (0x2D, 0xFF), (0x2E, 0x54), (0x32, 0x56)] {
+        look[at] = value;
+    }
+    look[0x20..0x23].copy_from_slice(&color);
+    look[0x2F..0x32].copy_from_slice(&color);
+    [
+        Write(look),
+        Write(padded(61, &[0, 0x03, 0, 0x30, 0, 0x2C])),
+        Write(padded(61, &[0, 0x05, 0, zone, 0xFF, 0, 0, 0, 0, 0x5C])),
+        Write(padded(61, &[0, 0x1C, 0, 0x55, 0, 0x46])),
+    ]
+}
+
+/// HyperX's latest way: a start, then twenty lights at a time.
+fn hyper_twenties(messages: usize, colors: &[[u8; 3]]) -> Vec<Say> {
+    let mut all = vec![Write(padded(65, &[0x44, 0x01, 0x04]))];
+    all.extend((0..messages).map(|message| {
+        let some: Vec<u8> = colors.iter().skip(message * 20).take(20).flatten().copied().collect();
+        Write(padded(65, &[&[0x44, 0x02, message as u8, 0][..], &some].concat()))
+    }));
+    all
+}
+
+/// ASUS' keyboards: fifteen at a time, each with its light's number.
+fn aura_keys(lights: impl Iterator<Item = (u8, [u8; 3])>) -> Vec<Say> {
+    let lights: Vec<[u8; 4]> = lights.map(|(light, [red, green, blue])| [light, red, green, blue]).collect();
+    lights.chunks(15).flat_map(|some| [Write(padded(65, &[&[0, 0xC0, 0x81, some.len() as u8, 0][..], &some.concat()].concat())), Rest(3)]).collect()
+}
+
+/// Cooler Master's keyboards: what makes each ready, then every light's
+/// color, and "show it".
+fn cooler_keys(pid: u16, colors: &[[u8; 3]]) -> Vec<Say> {
+    let ask = |bytes: &[u8]| Ask(padded(65, &[&[0], bytes].concat()));
+    let profile = |number: u8| ask(&[0x51, 0, 0, 0, number]);
+    let look = |number: u8| ask(&[0x56, 0x81, 0, 0, 1, 0, 0, 0, number, 0, 0, 0, 0xBB, 0xBB, 0xBB, 0xBB]);
+    let wake = || [ask(&[0x12]), ask(&[0x12, 0x20]), ask(&[0x12, 0x01]), ask(&[0x12, 0x22]), ask(&[0x42, 0, 0, 0, 1, 0, 0, 1, 1]), ask(&[0x43, 0, 0, 0, 1])];
+    let mut all = vec![ask(&[0x41, 0x05])];
+    match pid {
+        0x0157 | 0x0159 => all.push(look(0x09)),
+        0x0149 | 0x014B => {
+            all.extend(wake());
+            all.push(look(0x09));
+        }
+        0x0089 | 0x008D => all.push(profile(0x0C)),
+        0x015D | 0x01AB => {
+            all.extend(wake());
+            all.push(look(0x0C));
+        }
+        0x009F | 0x0147 | 0x008F => all.extend([profile(0x05), look(0x0A)]),
+        0x0145 => all.extend([profile(0x05), look(0x09)]),
+        0x007F => all.extend([ask(&[0x41, 0x80]), look(0x01)]),
+        _ => all.push(ask(&[0x56, 0x81, 0, 0, 1, 0, 0, 0, 0x0A, 0, 0, 0, 0xBB, 0xBB, 0xBB])),
+    }
+    let mut lights = colors.concat();
+    lights.resize(40 + 9 * 60, 0);
+    let (first, rest) = lights.split_at(40);
+    all.push(ask(&[&[0x56, 0x83, 0, 0, 1, 0, 0, 0, 0x80, 1, 0, 0xC1, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0][..], first].concat()));
+    all.extend(rest.chunks(60).enumerate().map(|(piece, some)| ask(&[&[0x56, 0x83, piece as u8 + 1, 0][..], some].concat())));
+    all.push(ask(&[0x51, 0x28, 0, 0, 0xFF]));
+    all
+}
+
+/// A message for the boards many small brands share, with its sum.
+fn evision(command: u8, at: u16, mark: u8, data: &[u8]) -> Say {
+    let mut bytes = padded(64, &[&[0x04, 0, 0, command, data.len() as u8, at as u8, (at >> 8) as u8, mark][..], data].concat());
+    let sum: u16 = bytes[3..].iter().map(|byte| u16::from(*byte)).sum();
+    bytes[1..3].copy_from_slice(&sum.to_le_bytes());
+    Ask(bytes)
+}
+
+/// How one of Roccat's keyboards takes its lights: the length it is told,
+/// how many reds come before their greens, and the length of its start.
+fn vulcan_shape(pid: u16) -> (usize, usize, usize) {
+    match pid {
+        0x3124 | 0x69A0 | 0x5024 => (64, 5, 26),
+        0x314C => (378, 1, 365),
+        0x30F7 | 0x311A => (384, 12, 371),
+        0x2F4E | 0x501B => (396, 1, 377),
+        0x2EE2 => (567, 1, 542),
+        0x2F09 => (345, 1, 332),
+        0x5001 => (320, 1, 284),
+        _ => (436, 12, 443),
+    }
+}
+
+/// Tells one of Roccat's keyboards that its look comes from the PC.
+fn vulcan_start(pid: u16) -> Vec<u8> {
+    const FROM_THE_PC: u8 = 0x0B;
+    let (first, size) = (matches!(pid, 0x307A | 0x3098 | 0x2FEE | 0x5023), vulcan_shape(pid).2);
+    let mut bytes = padded(size, &[if first { 0x0D } else { 0x11 }, size as u8]);
+    let at = if size > 255 { 3 } else { 2 };
+    if size > 255 {
+        bytes[2] = (size >> 8) as u8;
+    }
+    // Its speed and its brightness.
+    bytes[at + 1..at + 3].copy_from_slice(&[FROM_THE_PC, 0x06]);
+    bytes[at + if first { 4 } else { 3 }] = 0x45;
+    match pid {
+        0x2F09 => (bytes[at], bytes[at + 4]) = (0x02, 0xFB),
+        0x5001 => (bytes[at], bytes[at + 4], bytes[at + 5]) = (0x03, 0x0B, 0x01),
+        _ => {}
+    }
+    let sum: u16 = bytes[..size - 2].iter().map(|byte| u16::from(*byte)).sum();
+    bytes[size - 2..].copy_from_slice(&sum.to_le_bytes());
+    bytes
+}
+
+/// Roccat's keyboards: all lights in one long row of messages.
+fn vulcan(pid: u16, high_first: bool, colors: &[[u8; 3]]) -> Vec<Say> {
+    let (length, column, _) = vulcan_shape(pid);
+    let first = matches!(pid, 0x307A | 0x3098 | 0x2FEE | 0x5023);
+    let head = if length > 255 { 4 } else { 3 };
+    let mut all = vec![vec![0u8; 65]; length.div_ceil(64)];
+    for (piece, bytes) in all.iter_mut().enumerate() {
+        if piece == 0 || !first {
+            bytes[1..3].copy_from_slice(&[0xA1, piece as u8 + 1]);
+        }
+    }
+    let long = length as u16;
+    match (head, high_first) {
+        (3, _) => all[0][3] = length as u8,
+        (_, true) => all[0][3..5].copy_from_slice(&long.to_be_bytes()),
+        (_, false) => all[0][3..5].copy_from_slice(&long.to_le_bytes()),
+    }
+    for (light, color) in colors.iter().enumerate() {
+        for (part, value) in color.iter().enumerate() {
+            let at = if pid == 0x5001 { light + part * colors.len() } else { light / column * 3 * column + light % column + part * column };
+            // The oldest have room for lights in the head of every message but the first.
+            let (piece, place) = if first { ((at + head) / 64, (at + head) % 64) } else { (at / (64 - head), at % (64 - head) + head) };
+            if let Some(byte) = all.get_mut(piece).and_then(|bytes| bytes.get_mut(place + 1)) {
+                *byte = *value;
+            }
+        }
+    }
+    all.into_iter().map(Write).collect()
 }
 
 /// HyperX's way for many lights: a start, then sixteen at a time.
@@ -720,23 +1268,34 @@ impl Lit for Made {
     }
 
     fn show(&mut self, colors: &[[u8; 3]]) -> Result<(), String> {
+        if self.talk == Glorious {
+            let [red, green, blue] = colors.first().copied().unwrap_or_default();
+            let mut bytes = self.glorious_settings()?;
+            bytes[GLORIOUS_OWN..].fill(0);
+            // "Write", then steady, brightest, and the color.
+            (bytes[3], bytes[6], bytes[0x35]) = (0x7B, 0, 2);
+            bytes[0x38..0x3C].copy_from_slice(&[0x40, red, blue, green]);
+            return self.wire.set_feature(&bytes);
+        }
         self.tell(self.look(colors))
     }
 
     fn pace(&self) -> u64 {
         match self.talk {
-            Redragon => 2000,
-            AuraMouse(..) | AuraBoard | AuraHub => 100,
+            _ if self.settles() => 2000,
+            Rival650 => 200,
+            AuraMouse(..) | AuraBoard | AuraHub | AuraKeys(_) | AlloyFps | CoolerKeys(_) | CoolerMouse(_) | Live(_) => 100,
             _ => 50,
         }
     }
 
     fn moves(&self) -> bool {
-        self.talk != Redragon
+        !self.settles()
     }
 
     fn again(&self) -> Option<u64> {
         match self.row.0 {
+            _ if matches!(self.talk, Live(_)) => Some(200),
             // These go back to their own look when they hear nothing.
             KINGSTON | HP => Some(100),
             CORSAIR => Some(25_000),
@@ -751,6 +1310,17 @@ impl Lit for Made {
             Kone(_) | KoneXp | KoneAimo => vec![Feature(vec![0x0E, 0x06, 0x01, 0x00, 0x00, 0xFF])],
             Corsair(..) | CorsairZones | CorsairMouse | CorsairMat(_) => vec![Write(padded(65, &[0, 0x07, 0x04, 0x01]))],
             CorsairNew(..) => vec![Ask(padded(size, &[0, mark, 0x01, 0x03, 0, 0x01]))],
+            CoolerKeys(_) => vec![Ask(padded(65, &[0, 0x41, 0x00]))],
+            Cooler712 => vec![Write(padded(65, &[0, 0x5A, 0x81, 0x01]))],
+            AuraKeys(_) if self.row.1 == 0x184D => vec![Write(padded(65, &[0, 0x41, 0x01]))],
+            Live(_) => vec![evision(0x13, 0, 0, &[])],
+            Vulcan(_) => {
+                let first = matches!(self.row.1, 0x307A | 0x3098 | 0x2FEE | 0x5023);
+                if let Some(way) = &mut self.other {
+                    let _ = way.set_feature(if first { &[0x15, 0, 0] } else { &[0x0E, 0x05, 0, 0, 0] });
+                }
+                Vec::new()
+            }
             _ => Vec::new(),
         };
         let _ = self.tell(all);
@@ -760,11 +1330,14 @@ impl Lit for Made {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pretend::{Bench, answering, bench};
+    use crate::pretend::{Bench, another, answering, bench};
 
     fn made(vid: u16, pid: u16, sizes: (usize, usize), answers: &[&[u8]]) -> (Made, Bench) {
         let (wire, bench) = if answers.is_empty() { bench() } else { answering(answers) };
-        (Made::new(vid, pid, sizes, wire).unwrap(), bench)
+        let mut settings = vec![0u8; 520];
+        (settings[0], settings[1], settings[0x0B], settings[0x35]) = (4, 1, 9, 1);
+        bench.gives(&settings);
+        (Made::new(vid, pid, sizes, wire, Some(another(&bench))).unwrap(), bench)
     }
 
     #[test]

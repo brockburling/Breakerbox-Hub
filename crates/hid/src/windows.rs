@@ -8,7 +8,7 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_VALUE_CAPS, HidD_FlushQueue, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature,
-    HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_Feature, HidP_GetCaps, HidP_GetSpecificValueCaps, HidP_GetUsageValue, HidP_GetUsages, HidP_GetValueCaps, HidP_Input, HidP_MaxUsageListLength,
+    HidD_GetManufacturerString, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_Feature, HidP_GetCaps, HidP_GetSpecificValueCaps, HidP_GetUsageValue, HidP_GetUsages, HidP_GetValueCaps, HidP_Input, HidP_MaxUsageListLength,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_DEVICE_NOT_CONNECTED, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
@@ -137,8 +137,9 @@ pub struct Listed {
     /// For a lit device of the standard kind: each of its feature
     /// reports' parts, by usage, and the report's number.
     pub parts: Vec<(u16, u8)>,
-    /// The name it gives itself.
+    /// The name it gives itself, and its maker's.
     pub name: String,
+    pub maker: String,
 }
 
 /// Every HID device Windows has, with what it is. Each is opened without
@@ -175,9 +176,12 @@ fn described(path: &str) -> Option<Listed> {
                 }
             }
             HidD_FreePreparsedData(parsed);
-            let mut name = [0u16; 126];
-            let named = HidD_GetProductString(device, name.as_mut_ptr().cast(), std::mem::size_of_val(&name) as u32) != 0;
-            let end = name.iter().position(|&letter| letter == 0).unwrap_or(name.len());
+            let text = |ask: unsafe extern "system" fn(HANDLE, *mut core::ffi::c_void, u32) -> u8| {
+                let mut text = [0u16; 126];
+                let there = ask(device, text.as_mut_ptr().cast(), std::mem::size_of_val(&text) as u32) != 0;
+                let end = text.iter().position(|&letter| letter == 0).unwrap_or(text.len());
+                if there { String::from_utf16_lossy(&text[..end]) } else { String::new() }
+            };
             understood.then(|| Listed {
                 path: path.to_string(),
                 vid: ids.VendorID,
@@ -188,7 +192,8 @@ fn described(path: &str) -> Option<Listed> {
                 output: sizes.OutputReportByteLength.into(),
                 feature: sizes.FeatureReportByteLength.into(),
                 parts,
-                name: if named { String::from_utf16_lossy(&name[..end]) } else { String::new() },
+                name: text(HidD_GetProductString),
+                maker: text(HidD_GetManufacturerString),
             })
         }
     };
@@ -227,12 +232,22 @@ impl HidDevice {
 
     /// The same for a device that may be spoken to by feature reports alone.
     pub fn open_any(path: &str) -> Result<HidDevice, TransportError> {
+        HidDevice::open_with(path, GENERIC_READ | GENERIC_WRITE)
+    }
+
+    /// For a keyboard's or mouse's own part, which Windows lets nobody
+    /// else read or write: its feature reports can still be used.
+    pub fn open_beside_windows(path: &str) -> Result<HidDevice, TransportError> {
+        HidDevice::open_with(path, 0)
+    }
+
+    fn open_with(path: &str, rights: u32) -> Result<HidDevice, TransportError> {
         let wide_path = wide(path);
         // SAFETY: a zero-ended path; no security attributes or template.
         let device = unsafe {
             CreateFileW(
                 wide_path.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
+                rights,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 std::ptr::null(),
                 OPEN_EXISTING,

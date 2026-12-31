@@ -42,6 +42,8 @@ struct Desk {
     wanted: Mutex<Option<Wanted>>,
     changed: Condvar,
     gear: Mutex<Vec<Gear>>,
+    /// The ones that aren't lit, and why, for "Copy PC details".
+    unlit: Mutex<Vec<(String, String)>>,
     /// The program is ending; and every device has its own look again.
     ending: std::sync::atomic::AtomicBool,
     ended: std::sync::atomic::AtomicBool,
@@ -57,6 +59,15 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn look() -> Vec<Gear> {
     DESK.get().map(|desk| held(&desk.gear).clone()).unwrap_or_default()
 }
+
+/// Known devices that aren't lit, each with the reason.
+pub fn unlit() -> Vec<(String, String)> {
+    DESK.get().map(|desk| held(&desk.unlit).clone()).unwrap_or_default()
+}
+
+/// How the reason starts for one that another program has.
+#[cfg(windows)]
+const LEFT_TO: &str = "left to";
 
 /// How the lights are to be. Told by the engine whenever it goes over them.
 pub fn follow(lighting: &Lighting, began: Instant, dark: bool) {
@@ -93,6 +104,12 @@ pub fn holder(key: &str, running: &[String]) -> Option<&'static str> {
         Some("1e71") => &[("nzxt cam", "NZXT CAM")],
         Some("1e7d") => &[("roccat", "ROCCAT Swarm"), ("turtle beach swarm", "Swarm II")],
         Some("03f0" | "0951") => &[("ngenuity", "HyperX NGENUITY")],
+        Some("048d") => &[("rgbfusion", "RGB Fusion"), ("gcc", "Gigabyte Control Center")],
+        Some("046a") => &[("cherry", "CHERRY Utility"), ("iot_driver", "the keyboard's own app")],
+        Some("2516") => &[("masterplus", "MasterPlus"), ("masterctrl", "MasterCTRL")],
+        Some("10f5") => &[("turtle beach swarm", "Swarm II")],
+        Some("258a" | "22d4") => &[("glorious core", "Glorious CORE")],
+        Some("3151" | "05ac" | "0461" | "0db0" | "145f" | "2ea8" | "3299" | "331a" | "347a" | "374a" | "379a" | "38a9" | "38ee" | "39ab" | "4353") => &[("iot_driver", "the keyboard's own app")],
         Some("0b05") => &[("armourycrate", "Armoury Crate"), ("lightingservice", "ASUS LightingService")],
         _ => &[],
     };
@@ -237,18 +254,38 @@ fn find(gear: &mut Vec<Held>, refused: &mut Vec<String>, running: &mut Vec<Strin
     gear.retain(|one| here.iter().any(|found| key(found) == one.key));
     // One that can't be lit isn't asked again until it is plugged in anew.
     refused.retain(|path| here.iter().any(|found| &found.path == path));
+    if let Some(desk) = DESK.get() {
+        // The ones left alone for another program are told anew each time.
+        held(&desk.unlit).retain(|(one, why)| !why.starts_with(LEFT_TO) && here.iter().any(|found| key(found) == *one));
+    }
     if here.is_empty() {
         return;
     }
     *running = WindowsLister.running();
     for found in &here {
         let key = key(found);
-        if gear.iter().any(|one| one.key == key) || refused.contains(&found.path) || holder(&key, running).is_some() {
+        if gear.iter().any(|one| one.key == key) || refused.contains(&found.path) {
+            continue;
+        }
+        if let Some(app) = holder(&key, running) {
+            if let Some(desk) = DESK.get() {
+                held(&desk.unlit).push((key, format!("{LEFT_TO} {app}")));
+            }
             continue;
         }
         match breakerbox_gear::open(found) {
             Ok(lit) => gear.push(Held { key, lit, shown: None, at: None, trouble: None }),
-            Err(_) => refused.push(found.path.clone()),
+            Err(why) => {
+                // A wireless one that is asleep or off is asked again.
+                if !why.contains("NotThere") {
+                    refused.push(found.path.clone());
+                }
+                if let Some(desk) = DESK.get() {
+                    let mut unlit = held(&desk.unlit);
+                    unlit.retain(|(one, _)| *one != key);
+                    unlit.push((key, why));
+                }
+            }
         }
     }
     for one in gear.iter_mut().filter(|one| holder(&one.key, running).is_some()) {

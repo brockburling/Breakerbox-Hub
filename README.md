@@ -19,12 +19,13 @@ Hardware it works with
 
 Built from public documentation, and not tried on real ones yet
 
-- Lights on anything that follows Windows Dynamic Lighting, and on over 340 devices from Razer, SteelSeries, HyperX, Roccat, ASUS, Corsair and Redragon, keyboards that use VIA, and wired Logitech gear
+- Lights on anything that follows Windows Dynamic Lighting, and on over 550 devices from Razer, SteelSeries, HyperX, Roccat, Turtle Beach, ASUS, Corsair, Cooler Master, Cherry, Glorious and Redragon, keyboards that use VIA, budget keyboards with EVision or Sonix boards, Logitech gear, and Gigabyte motherboards
+- Akko, MonsGeek, Epomaker, YUNZII, Attack Shark and other keyboards built on RongYuan boards, by cable, in one color
 - ASUS motherboard lights, on boards with Aura over USB
 - NZXT Kraken coolers, Smart Devices and RGB & Fan Controllers, when there is no Corsair hub
 - AMD graphics cards: temperature and fans
 - Headsets from SteelSeries (Arctis 1, 7 and Nova families), Logitech, Corsair (Void, HS70) and HyperX (Cloud II and Alpha Wireless, III, Flight)
-- Xbox, PS4 and PS5 controllers, the Xbox Adaptive and PlayStation Access controllers, and other game controllers Windows lists
+- Xbox, PS4 and PS5 controllers, the Xbox Adaptive and PlayStation Access controllers, and other game controllers Windows lists, with the real button names of over 860 of them
 - Intel processor temperature
 - Elgato Stream Decks
 - MIDI keyboards, pads and knobs

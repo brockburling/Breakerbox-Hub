@@ -46,6 +46,7 @@ mod other_lights;
 mod vcam;
 mod strips;
 mod desk;
+mod details;
 mod hands;
 mod headset;
 mod soundlight;

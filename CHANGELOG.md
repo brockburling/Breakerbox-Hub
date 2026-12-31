@@ -1,5 +1,26 @@
 Breakerbox Hub changes
 
+1.4.0 (2026-12-30)
+
+- Lights on over 200 more devices. None of them has been tried on a real one yet.
+  - Keyboards from Logitech (G813, G815, G915 and others lit key by key), ASUS ROG and TUF, Roccat and Turtle Beach Vulcan, Magma and Pyro, Cooler Master, Cherry, HyperX, SteelSeries, and many budget brands with EVision or Sonix boards.
+  - Mice from Glorious, Cooler Master, SteelSeries and Razer.
+  - Newer Razer keyboards, headsets, speakers and docks, and Razer Blade laptops.
+  - Gigabyte motherboards and what is plugged into their light connectors.
+- Cherry, Glorious and the older budget keyboards keep their color in their own memory, so they take one steady color and don't follow moving effects.
+- Fixed: many Razer mice, keyboards and keypads weren't lit, because Windows keeps that part of the device to itself.
+- Over 860 game controllers now show their real name and button names, such as "Left bumper", instead of "Button 5". All their buttons are listed right away.
+- Fixed: the About page couldn't scroll, so its last buttons were out of reach on some screens. "Copy PC details" is now at the top.
+- Fixed: on motherboards with an ITE fan chip, "Copy PC details" showed a wrong fan percentage while the motherboard was in charge.
+- "Copy PC details" now also says which devices aren't lit, and why.
+
+1.3.1 (2026-12-30)
+
+- Lights on Akko and MonsGeek keyboards, and on many other brands built on the same RongYuan boards, such as Epomaker, YUNZII and Attack Shark. They take one color for the whole keyboard, and need to be plugged in with their cable. The keyboard gets its own lighting back when Breakerbox closes. Not tried on a real keyboard yet.
+- Cooling: motherboard headers that show no fan speed can now be listed too, with "Show them" under the fans.
+- About: "Copy PC details" copies a list of your devices, motherboard and fan readings, to paste where you're asking for help.
+- Breakerbox Camera no longer shows the last picture from an earlier app for a moment when a new app opens the camera.
+
 1.3.0 (2026-12-30)
 
 - Motherboard fans: fans plugged into the motherboard now show up on the Cooling page, with the same speeds, curves and presets as every other fan. The motherboard stays in charge of a fan until you pick a preset for the fan, and gets the fan back when Breakerbox closes. This needs PawnIO, the small driver Breakerbox already uses for processor temperature, and covers most boards from the last ten years with a Nuvoton or ITE fan chip.

@@ -31,6 +31,8 @@ const SMALL: u8 = 2;
 
 /// The board's headers, by serial.
 pub trait Headers: Send {
+    /// The chips' names.
+    fn about(&self) -> String;
     fn read(&mut self) -> Vec<(String, HeaderNow)>;
     fn before(&mut self, serial: &str) -> Option<Before>;
     fn taken(&mut self, serial: &str) -> Option<bool>;
@@ -39,6 +41,9 @@ pub trait Headers: Send {
 }
 
 impl<P: Ports> Headers for Vec<Chip<P>> {
+    fn about(&self) -> String {
+        self.iter().map(|chip| format!("{} at {:#X}", chip.name, chip.base())).collect::<Vec<_>>().join(", ")
+    }
     fn read(&mut self) -> Vec<(String, HeaderNow)> {
         self.iter_mut().enumerate().flat_map(|(chip, one)| one.read().into_iter().enumerate().map(move |(header, now)| (format!("{BOARD}{}:{}", chip + 1, header + 1), now)).collect::<Vec<_>>()).collect()
     }
@@ -67,6 +72,27 @@ fn place_of(serial: &str) -> Option<(usize, usize)> {
 /// The number a fan on the board goes by: a second chip's follow on.
 pub fn number_of(serial: &str) -> Option<usize> {
     place_of(serial).map(|(chip, header)| chip * 16 + header + 1)
+}
+
+/// Whether headers that read no speed are listed too. Until the program closes.
+static ALL: AtomicBool = AtomicBool::new(false);
+/// How many of those there are.
+static QUIET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The board, its chips and every header, for the PC details.
+static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// How many headers read no speed, and whether they are listed.
+pub fn quiet() -> (usize, bool) {
+    (QUIET.load(Relaxed), ALL.load(Relaxed))
+}
+
+pub fn list_quiet(on: bool) {
+    ALL.store(on, Relaxed);
+}
+
+/// The board, its chips and every header as last read, a line each.
+pub fn told() -> Vec<String> {
+    TOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
 }
 
 #[derive(Default)]
@@ -205,6 +231,21 @@ impl Hand {
     }
 }
 
+/// Keeps what there is to say about the board for the PC details.
+fn tell(about: String, all: &[(String, HeaderNow)]) {
+    let mut lines = vec![format!("Fan chip: {about}")];
+    lines.extend(all.iter().map(|(serial, now)| {
+        let number = |value: Option<String>| value.unwrap_or_else(|| "?".into());
+        let percent = match now.percent {
+            Some(percent) => format!("{percent} %"),
+            None if now.can_set => "the motherboard decides".into(),
+            None => "speed only".into(),
+        };
+        format!("  {}: {} RPM, {percent}", serial.trim_start_matches(BOARD), number(now.rpm.map(|rpm| rpm.to_string())))
+    }));
+    *TOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = lines;
+}
+
 /// The thread's work: until it is told to stop.
 fn keep(mut open: impl FnMut() -> Box<dyn Headers>, shared: &Shared, file: Option<PathBuf>, mut other: impl FnMut() -> Option<InTheWay>) {
     let mut hand = Hand::new(file);
@@ -227,9 +268,15 @@ fn keep(mut open: impl FnMut() -> Box<dyn Headers>, shared: &Shared, file: Optio
             let mut state = shared.held();
             state.all.clear();
             state.notes.clear();
+            tell("left alone while FACEIT is running".to_string(), &[]);
             drop(state);
         } else {
+            let first = board.is_none();
             let board = board.get_or_insert_with(&mut open);
+            if first {
+                let about = board.about();
+                tell(if about.is_empty() { "none found".to_string() } else { about }, &[]);
+            }
             if !std::mem::replace(&mut mended, true) {
                 hand.mend(board.as_mut());
             }
@@ -247,6 +294,7 @@ fn keep(mut open: impl FnMut() -> Box<dyn Headers>, shared: &Shared, file: Optio
                 let mut state = shared.held();
                 // A read another program was in the way of leaves the last one standing.
                 if !all.is_empty() {
+                    tell(board.about(), &all);
                     state.all = all;
                 }
                 state.notes = notes;
@@ -299,13 +347,17 @@ impl Cooler for WithBoard {
         }
         let mut fans = Vec::new();
         let mut speeds = BTreeMap::new();
+        let (mut quiet, all) = (0, ALL.load(Relaxed));
         for (serial, now) in &state.all {
             let own = settings.iter().find(|setting| setting.serial == *serial).filter(|_| now.can_set);
             if now.rpm.is_some_and(|rpm| rpm > 0) || own.is_some() {
                 self.seen.insert(serial.clone());
             }
             if !self.seen.contains(serial) {
-                continue;
+                quiet += usize::from(now.can_set);
+                if !(all && now.can_set) {
+                    continue;
+                }
             }
             let asked = own.map(|setting| target(setting, Kind::Fan, &Now { gpu: reads.gpu, cpu: reads.cpu, coolant: cooling.coolant, own_probe: None, load: reads.load }, self.last.get(serial).copied()));
             if let Some(percent) = asked {
@@ -314,6 +366,7 @@ impl Cooler for WithBoard {
             let channel = number_of(serial).unwrap_or(0).min(255) as u8;
             fans.push(FanInfo { channel, pump: false, serial: serial.clone(), name: None, rules: Vec::new(), preset: None, rpm: now.rpm, celsius: None, percent: asked.or(now.percent), note: state.notes.get(serial).cloned() });
         }
+        QUIET.store(quiet, Relaxed);
         self.last = speeds.clone();
         // A fan that couldn't be read this time keeps the speed it has.
         if !state.all.is_empty() {
@@ -379,6 +432,9 @@ mod tests {
     }
 
     impl Headers for Made {
+        fn about(&self) -> String {
+            "made up".into()
+        }
         fn read(&mut self) -> Vec<(String, HeaderNow)> {
             self.0.lock().unwrap().iter().map(|(serial, (_, duty))| (serial.clone(), HeaderNow { rpm: Some(if serial.ends_with('1') { 1000 } else { 0 }), percent: Some(duty / 2), can_set: true })).collect()
         }

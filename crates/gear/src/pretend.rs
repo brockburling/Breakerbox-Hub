@@ -12,7 +12,11 @@ enum Model {
     Plain,
     LampArray { kind: u32, asked: u16 },
     Via { version: u16 },
+    /// A keyboard on one of RongYuan's boards, showing a wave.
+    RongYuan,
     Logitech { zones: u8 },
+    /// Lit by zone the newer way, and key by key too or not.
+    LogitechKeys { keys: bool },
 }
 
 struct State {
@@ -26,6 +30,8 @@ struct State {
     own_look: bool,
     /// Said whenever there is nothing else to say.
     always: Option<Vec<u8>>,
+    /// What it gives when a feature report is asked for.
+    gives: Option<Vec<u8>>,
     /// A VIA keyboard's brightness, effect, hue and strength.
     via: [u8; 4],
     stored: bool,
@@ -41,7 +47,7 @@ struct Cable(Bench);
 pub const LAMP_REPORTS: Reports = Reports { attributes: 1, request: 2, response: 3, update: 4, control: 6 };
 
 fn made(model: Model, lights: usize) -> (Box<dyn Wire>, Bench) {
-    let bench = Bench(Arc::new(Mutex::new(State { model, features: Vec::new(), written: Vec::new(), answers: VecDeque::new(), shown: vec![[0; 3]; lights], coming: vec![[0; 3]; lights], own_look: true, always: None, via: [120, 7, 30, 200], stored: false })));
+    let bench = Bench(Arc::new(Mutex::new(State { model, features: Vec::new(), written: Vec::new(), answers: VecDeque::new(), shown: vec![[0; 3]; lights], coming: vec![[0; 3]; lights], own_look: true, always: None, gives: None, via: [120, 7, 30, 200], stored: false })));
     (Box::new(Cable(bench.clone())), bench)
 }
 
@@ -78,13 +84,25 @@ pub fn via_keyboard(version: u16) -> (Box<dyn Wire>, Bench) {
     made(Model::Via { version }, 0)
 }
 
+pub fn rongyuan_keyboard() -> (Box<dyn Wire>, Bench) {
+    made(Model::RongYuan, 0)
+}
+
 pub fn logitech(zones: u8) -> (Box<dyn Wire>, Bench) {
     made(Model::Logitech { zones }, zones.into())
+}
+
+pub fn logitech_keyboard(keys: bool) -> (Box<dyn Wire>, Bench) {
+    made(Model::LogitechKeys { keys }, 0)
 }
 
 impl Bench {
     fn held(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    /// What it gives from now on when a feature report is asked for.
+    pub fn gives(&self, report: &[u8]) {
+        self.held().gives = Some(report.to_vec());
     }
     pub fn features(&self) -> Vec<Vec<u8>> {
         self.held().features.clone()
@@ -149,6 +167,23 @@ impl Wire for Cable {
                 }
                 state.answers.push_back(said);
             }
+            Model::LogitechKeys { keys } => {
+                let mut said = report.to_vec();
+                said[4..].fill(0);
+                match (report[2], report[3] >> 4, report[4], report[5]) {
+                    (0, 0, 0x80, 0x81) if keys => said[4] = 6,
+                    (0, 0, 0x80, 0x71) => said[4] = 7,
+                    // The lights 1, 2 and 105, and 210 on the second page.
+                    (6, 0, _, 0) => (said[6], said[6 + 13]) = (0b110, 0b10),
+                    (6, 0, _, 1) => said[6 + 12] = 0b100,
+                    // Two zones of three effects, the last of them steady.
+                    (7, 0, 0xFF, _) => said[6] = 2,
+                    (7, 0, _, 0xFF) => said[8] = 3,
+                    (7, 0, _, 2) => said[7] = 1,
+                    _ => {}
+                }
+                state.answers.push_back(said);
+            }
             _ => {}
         }
         Ok(())
@@ -185,6 +220,14 @@ impl Wire for Cable {
 
     fn get_feature(&mut self, number: u8, size: usize) -> Result<Vec<u8>, String> {
         let state = self.0.held();
+        if let (Model::Plain, Some(gives)) = (&state.model, &state.gives) {
+            return Ok(gives.clone());
+        }
+        if let Model::RongYuan = state.model {
+            let mut said = vec![0u8; size];
+            said[1..9].copy_from_slice(&[0x87, 4, 3, 2, 8, 9, 8, 7]);
+            return Ok(said);
+        }
         let Model::LampArray { kind, asked } = state.model else { return Err("no such report".into()) };
         let count = state.shown.len();
         let mut said = vec![0u8; size];
@@ -219,7 +262,7 @@ pub fn one_of_each() -> Vec<(String, Box<dyn crate::Lit>)> {
     if let Some(razer) = crate::razer::Razer::new(0x0099, bench().0) {
         all.push(("razer mouse".into(), Box::new(razer)));
     }
-    if let Ok(apex) = crate::makers::Made::new(0x1038, 0x1610, (65, 643), bench().0) {
+    if let Ok(apex) = crate::makers::Made::new(0x1038, 0x1610, (65, 643), bench().0, None) {
         all.push(("steelseries".into(), Box::new(apex)));
     }
     if let Ok(lamps) = crate::lamps::Lamps::new("HyperX Alloy Origins".into(), LAMP_REPORTS, lamp_array(1, 100).0) {
@@ -227,6 +270,9 @@ pub fn one_of_each() -> Vec<(String, Box<dyn crate::Lit>)> {
     }
     if let Ok(via) = crate::via::Via::new("Keychron Q1".into(), via_keyboard(0x000C).0) {
         all.push(("via".into(), Box::new(via)));
+    }
+    if let Ok(board) = crate::rongyuan::Board::new("Akko 5075B Plus".into(), 0x3151, 0x4015, rongyuan_keyboard().0) {
+        all.push(("rongyuan".into(), Box::new(board)));
     }
     debug_assert!(all.iter().any(|(_, lit)| lit.kind() == Kind::Keyboard));
     all

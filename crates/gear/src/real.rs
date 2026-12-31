@@ -1,6 +1,6 @@
 //! The plugged-in ones: finding them in Windows' list and opening them.
 
-use crate::{Lit, Wire, lamps, deck, logitech, makers, nzxt, pads, razer, via};
+use crate::{Lit, Wire, gigabyte, lamps, deck, logitech, makers, nzxt, pad_names, pads, razer, rongyuan, via};
 use breakerbox_hid::{HidDevice, Listed};
 use breakerbox_link::TransportError;
 
@@ -39,9 +39,12 @@ enum Family {
     /// How long its messages are: written ones and feature reports.
     Maker(usize, usize),
     Nzxt,
+    Gigabyte,
     /// A Sony controller's light bar, and how long the controller's reports are.
     Bar(usize),
     Via,
+    /// Whether by the part Windows itself reads the keys from.
+    RongYuan(bool),
     Logitech,
 }
 
@@ -53,6 +56,8 @@ pub struct Found {
     pub pid: u16,
     name: String,
     family: Family,
+    /// The second way in, for a device that needs two.
+    second: Option<String>,
 }
 
 /// Looks through Windows' list. Nothing is sent to any device. `skip`
@@ -63,15 +68,19 @@ pub fn look(skip: impl Fn(u16, u16) -> bool) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
     let all = breakerbox_hid::list();
     let names: Vec<(u16, u16, String)> = all.iter().map(|listed| (listed.vid, listed.pid, listed.name.clone())).collect();
+    let seconds: Vec<(u16, u16, String)> =
+        all.iter().filter(|listed| makers::second(listed.vid, listed.pid, listed.usage_page, part_of(&listed.path), listed.feature)).map(|listed| (listed.vid, listed.pid, listed.path.clone())).collect();
     for listed in all {
         let Some(family) = family_of(&listed).filter(|_| !skip(listed.vid, listed.pid)) else { continue };
         let rank = |family: Family| match family {
-            Family::Razer | Family::Maker(..) | Family::Nzxt | Family::Bar(_) => 0,
+            Family::Razer | Family::Maker(..) | Family::Nzxt | Family::Gigabyte | Family::Bar(_) => 0,
             Family::Lamps(_) => 1,
             Family::Via => 2,
+            Family::RongYuan(own_part) => 3 + u8::from(own_part),
             Family::Logitech => 3,
         };
-        let one = Found { path: listed.path, vid: listed.vid, pid: listed.pid, name: own_name(&names, listed.vid, listed.pid, listed.name), family };
+        let second = seconds.iter().find(|has| (has.0, has.1) == (listed.vid, listed.pid)).map(|has| has.2.clone());
+        let one = Found { path: listed.path, vid: listed.vid, pid: listed.pid, name: own_name(&names, listed.vid, listed.pid, listed.name), family, second };
         match found.iter_mut().find(|has| (has.vid, has.pid) == (one.vid, one.pid)) {
             Some(has) if rank(one.family) < rank(has.family) => *has = one,
             Some(_) => {}
@@ -100,6 +109,9 @@ fn family_of(listed: &Listed) -> Option<Family> {
     if makers::known(listed.vid, listed.pid, listed.usage_page, part_of(&listed.path), (listed.output, listed.feature)) {
         return Some(Family::Maker(listed.output, listed.feature));
     }
+    if gigabyte::known(listed.vid, listed.pid, (listed.usage_page, listed.usage), listed.feature) {
+        return Some(Family::Gigabyte);
+    }
     if is_pad(listed) && pads::sony(listed.vid, listed.pid).is_some() {
         return Some(Family::Bar(listed.input));
     }
@@ -111,6 +123,9 @@ fn family_of(listed: &Listed) -> Option<Family> {
     }
     if (listed.usage_page, listed.usage) == (via::USAGE_PAGE, via::USAGE) && listed.output == 33 {
         return Some(Family::Via);
+    }
+    if let Some(own_part) = rongyuan::known(rongyuan::Way { vid: listed.vid, pid: listed.pid, usage_page: listed.usage_page, usage: listed.usage, feature: listed.feature, maker: &listed.maker }) {
+        return Some(Family::RongYuan(own_part));
     }
     (listed.vid == logitech::VENDOR && listed.usage_page >= 0xFF00 && listed.output == logitech::REPORT && listed.input == logitech::REPORT).then_some(Family::Logitech)
 }
@@ -212,6 +227,8 @@ pub fn pads_here() -> (Vec<FoundPad>, bool) {
             (PadSort::Deck(model), _) => model.name.to_string(),
             // Sony's one for accessibility doesn't say what it is.
             _ if (listed.vid, listed.pid) == (pads::SONY, 0x0E5F) => "PlayStation Access controller".to_string(),
+            // Windows' own name says little ("USB Gamepad").
+            _ if let Some((name, _)) = pad_names::known(listed.vid, listed.pid) => name.to_string(),
             (_, "") => "Game controller".to_string(),
             (_, name) => name.to_string(),
         };
@@ -220,9 +237,13 @@ pub fn pads_here() -> (Vec<FoundPad>, bool) {
     (all, adaptive)
 }
 
-/// Opens a way to speak to a device by its path.
+/// Opens a way to speak to a device by its path. Windows keeps a mouse's
+/// or a keyboard's own part to itself, and many take their colors by
+/// just that part (all of Razer's do): it can still be asked and told
+/// things by feature reports.
 pub fn open_wire(path: &str) -> Result<Box<dyn Wire>, String> {
-    Ok(Box::new(Cable(HidDevice::open_any(path).map_err(said)?)))
+    let device = HidDevice::open_any(path).or_else(|why| HidDevice::open_beside_windows(path).map_err(|_| why));
+    Ok(Box::new(Cable(device.map_err(said)?)))
 }
 
 fn nzxt_listed() -> Option<Listed> {
@@ -243,16 +264,21 @@ pub fn open_nzxt() -> Option<(u16, nzxt::Nzxt)> {
 
 /// Opens one and asks what it is. Its look isn't changed yet.
 pub fn open(found: &Found) -> Result<Box<dyn Lit>, String> {
-    let wire: Box<dyn Wire> = Box::new(Cable(HidDevice::open_any(&found.path).map_err(said)?));
+    let wire = open_wire(&found.path)?;
     let name = if found.name.trim().is_empty() { "Unnamed device".to_string() } else { found.name.trim().to_string() };
     Ok(match found.family {
         Family::Razer => Box::new(razer::Razer::new(found.pid, wire).ok_or("not a device Breakerbox knows")?),
-        Family::Maker(written, feature) => Box::new(makers::Made::new(found.vid, found.pid, (written, feature), wire)?),
+        Family::Maker(written, feature) => {
+            let other = found.second.as_deref().map(open_wire).transpose()?;
+            Box::new(makers::Made::new(found.vid, found.pid, (written, feature), wire, other)?)
+        },
         Family::Bar(input) => Box::new(pads::Bar::new(found.vid, found.pid, input, wire)?),
+        Family::Gigabyte => Box::new(gigabyte::Board::new(found.pid, wire)?),
         Family::Nzxt => Box::new(nzxt::Lights::new(found.pid, wire)?),
         Family::Lamps(reports) => Box::new(lamps::Lamps::new(name, reports, wire)?),
         Family::Via => Box::new(via::Via::new(name, wire)?),
-        Family::Logitech => Box::new(logitech::Logitech::new(name, wire)?),
+        Family::RongYuan(_) => Box::new(rongyuan::Board::new(name, found.vid, found.pid, wire)?),
+        Family::Logitech => Box::new(logitech::Logitech::new(name, found.pid, wire)?),
     })
 }
 

@@ -455,8 +455,14 @@ mod real {
             Way::Hid(found) => match &found.sort {
                 PadSort::Sony(sony, _) => sony.buttons().into_iter().map(|(bit, name)| (bit, name.to_string())).collect(),
                 PadSort::Deck(model) => deck_buttons(model),
-                // Listed as they are first pressed, like a MIDI key.
-                PadSort::Plain => chosen.jobs.keys().map(|number| (*number, plain_name(*number))).collect(),
+                PadSort::Plain => {
+                    let mut all: BTreeMap<u32, String> = breakerbox_gear::pad_names::known(found.vid, found.pid).map(|(_, buttons)| buttons.into_iter().map(|(number, name)| (number, name.to_string())).collect()).unwrap_or_default();
+                    // The rest are listed as they are first pressed, like a MIDI key.
+                    for number in chosen.jobs.keys() {
+                        all.entry(*number).or_insert_with(|| plain_name(*number));
+                    }
+                    all.into_iter().collect()
+                }
             },
             Way::Xbox(_) => XBOX_BUTTONS.iter().map(|(bit, name)| (*bit, name.to_string())).collect(),
             Way::Midi(_) => chosen.jobs.keys().map(|number| (*number, midi_name(*number))).collect(),

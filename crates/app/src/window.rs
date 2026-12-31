@@ -486,6 +486,7 @@ struct Panel {
     camera_effects: crate::camera::Effects,
     camera_effects_note: String,
     camera_blur_trouble: Option<String>,
+    details_copied: Option<Instant>,
     /// Whether the cameras have been told how to wake this page.
     camera_wakes: bool,
     camera_smooth: crate::camera::Smoothness,
@@ -654,6 +655,7 @@ impl Panel {
             camera_effects: crate::camera::Effects::default(),
             camera_effects_note: String::new(),
             camera_blur_trouble: None,
+            details_copied: None,
             camera_wakes: false,
             camera_smooth: Default::default(),
             camera_offer_job: None,
@@ -2321,7 +2323,10 @@ impl Panel {
                                 }
                             }
                             let board = fan.serial.starts_with(crate::boardfans::BOARD);
-                            ui.label(RichText::new(if board { format!("Motherboard · header {}", fan.channel) } else { format!("{} · port {}", if fan.pump { "Pump" } else { "Fan" }, fan.channel) }).color(l.dim));
+                            let connector = ui.label(RichText::new(if board { format!("Motherboard · header {}", fan.channel) } else { format!("{} · port {}", if fan.pump { "Pump" } else { "Fan" }, fan.channel) }).color(l.dim));
+                            if board {
+                                connector.on_hover_text("Fans joined by a splitter or a fan hub show up as one fan, with one speed.");
+                            }
                             // NZXT's lights are gear of their own, not one fan's.
                             let nzxt = fan.serial.starts_with(crate::nzxtfans::NZXT);
                             let speed = fan.rpm.map_or("No reading".to_string(), |rpm| format!("{rpm} RPM"));
@@ -2408,6 +2413,15 @@ impl Panel {
             ui.spacing_mut().item_spacing = Vec2::splat(gap);
             if !beside {
                 self.card_fans_tile(ui, l);
+            }
+            let (quiet, listed) = if self.shots.is_some() { (0, false) } else { crate::boardfans::quiet() };
+            if quiet > 0 {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(if quiet == 1 { "1 more motherboard header shows no fan speed.".to_string() } else { format!("{quiet} more motherboard headers show no fan speed.") }).color(l.dim)).on_hover_text("Usually nothing is plugged in there. Fans that share one header through a splitter or a fan hub show up as one fan.");
+                    if ui.button(if listed { "Hide them" } else { "Show them" }).clicked() {
+                        crate::boardfans::list_quiet(!listed);
+                    }
+                });
             }
             // Without PawnIO the motherboard can't be asked about its fans.
             #[cfg(windows)]
@@ -4863,8 +4877,18 @@ impl Panel {
                     ui.label(RichText::new(format!("Version {VERSION}")).color(l.dim));
                     ui.label(RichText::new("One app for all your hardware. Everything stays on this PC.").color(l.dim));
                     ui.add_space(6.0);
-                    if ui.button("Check for updates").on_hover_text("Opens the download page in your browser, so you can see the newest version.").clicked() {
-                        crate::platform::open_link(DOWNLOADS);
+                    ui.horizontal(|ui| {
+                        if ui.button("Check for updates").on_hover_text("Opens the download page in your browser, so you can see the newest version.").clicked() {
+                            crate::platform::open_link(DOWNLOADS);
+                        }
+                        if ui.button("Copy PC details").on_hover_text("Copies a list of your devices, motherboard and fan readings, to paste where you're asking for help. No files or serial numbers.").clicked() {
+                            ui.ctx().copy_text(crate::details::all());
+                            self.details_copied = Some(Instant::now());
+                        }
+                    });
+                    if self.details_copied.is_some_and(|at| at.elapsed() < Duration::from_secs(4)) {
+                        ui.label(RichText::new("Copied. Paste the details into a message.").color(l.dim));
+                        ui.ctx().request_repaint_after(Duration::from_millis(500));
                     }
                 });
             });
@@ -6486,7 +6510,9 @@ impl Panel {
                 Section::Camera => self.camera_page(ui, &l),
                 Section::Sound => self.sound_page(ui, &l),
                 Section::Look => self.look_page(ui, &l),
-                Section::About => self.about_page(ui, &l),
+                Section::About => {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.about_page(ui, &l));
+                }
                 }
             });
 
