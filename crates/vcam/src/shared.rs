@@ -286,6 +286,70 @@ pub fn nv12_resized(from: &[u8], (wide, high): (u32, u32), into: &mut [u8], (to_
     true
 }
 
+/// The ways a picture's bytes are laid out for programs on Windows 10,
+/// which each know some of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Write {
+    /// As in the block.
+    Nv12,
+    /// Brightness and color turn about, dot by dot.
+    Yuy2,
+    /// As in the block, with the two colors apart.
+    I420,
+}
+
+/// A size, a smoothness and a layout a program on Windows 10 can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub how: Write,
+    pub wide: u32,
+    pub high: u32,
+    pub per_second: u32,
+}
+
+impl Shape {
+    /// What programs are offered: the size the user chose first, and two
+    /// smaller ones for programs that ask for less.
+    pub fn offered(format: Format) -> Vec<Shape> {
+        let mut sizes = vec![(format.wide, format.high)];
+        sizes.extend([(1280, 720), (640, 360)].into_iter().filter(|size| *size != (format.wide, format.high)));
+        sizes.into_iter().flat_map(|(wide, high)| [Write::Nv12, Write::Yuy2, Write::I420].map(|how| Shape { how, wide, high, per_second: format.per_second })).collect()
+    }
+}
+
+/// How many bytes a picture of this shape takes.
+pub fn as_written_bytes(shape: Shape) -> usize {
+    if shape.how == Write::Yuy2 { shape.wide as usize * shape.high as usize * 2 } else { nv12_bytes(shape.wide, shape.high) }
+}
+
+/// An NV12 picture of the shape's size, laid out its way. Left alone
+/// when either side is too small.
+pub fn as_written(nv12: &[u8], shape: Shape, into: &mut [u8]) {
+    let (wide, dots) = (shape.wide as usize, shape.wide as usize * shape.high as usize);
+    if nv12.len() < dots * 3 / 2 || into.len() < as_written_bytes(shape) || wide == 0 {
+        return;
+    }
+    let (bright, color) = nv12[..dots * 3 / 2].split_at(dots);
+    match shape.how {
+        Write::Nv12 => into[..dots * 3 / 2].copy_from_slice(&nv12[..dots * 3 / 2]),
+        Write::I420 => {
+            into[..dots].copy_from_slice(bright);
+            let (blue, red) = into[dots..dots * 3 / 2].split_at_mut(dots / 4);
+            for ((blue, red), pair) in blue.iter_mut().zip(red).zip(color.as_chunks::<2>().0) {
+                (*blue, *red) = (pair[0], pair[1]);
+            }
+        }
+        Write::Yuy2 => {
+            for (row, out) in into[..dots * 2].chunks_exact_mut(wide * 2).enumerate() {
+                let (bright, color) = (&bright[row * wide..][..wide], &color[row / 2 * wide..][..wide]);
+                for ((to, bright), color) in out.as_chunks_mut::<4>().0.iter_mut().zip(bright.as_chunks::<2>().0).zip(color.as_chunks::<2>().0) {
+                    *to = [bright[0], color[0], bright[1], color[1]];
+                }
+            }
+        }
+    }
+}
+
 /// Five-by-seven letters, a row a byte, for the words on the still.
 fn letter(letter: char) -> [u8; 7] {
     match letter {
@@ -385,6 +449,28 @@ mod tests {
         block.asked();
         block.asked();
         assert_eq!(block.asks(), before + 2);
+    }
+
+    #[test]
+    fn a_picture_is_laid_out_each_way_windows_10_programs_know() {
+        // Four dots by two, and the colors of its two squares.
+        let nv12 = [1, 2, 3, 4, 5, 6, 7, 8, 50, 60, 51, 61];
+        let shape = |how| Shape { how, wide: 4, high: 2, per_second: 30 };
+        let written = |how| {
+            let mut into = vec![0; as_written_bytes(shape(how))];
+            as_written(&nv12, shape(how), &mut into);
+            into
+        };
+        assert_eq!(written(Write::Nv12), nv12);
+        assert_eq!(written(Write::I420), [1, 2, 3, 4, 5, 6, 7, 8, 50, 51, 60, 61]);
+        assert_eq!(written(Write::Yuy2), [1, 50, 2, 60, 3, 51, 4, 61, 5, 50, 6, 60, 7, 51, 8, 61]);
+        // Too little room: nothing is written.
+        let mut small = [9; 11];
+        as_written(&nv12, shape(Write::Nv12), &mut small);
+        assert_eq!(small, [9; 11]);
+        let offered = Shape::offered(Format::of(720, 60));
+        assert_eq!((offered.len(), offered[0]), (6, Shape { how: Write::Nv12, wide: 1280, high: 720, per_second: 60 }));
+        assert_eq!(Shape::offered(Format::default()).len(), 9);
     }
 
     #[test]

@@ -3,8 +3,9 @@
 //! other programs while the user has it switched on.
 
 use breakerbox_install::{Hive, Key};
-use breakerbox_vcam::feed::Offered;
+use breakerbox_vcam::feed::{Offered, windows_makes_cameras};
 use breakerbox_vcam::shared::{CAMERA_NAME, CLASS_ID_TEXT};
+use breakerbox_vcam::show::SHOW_ID_TEXT;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -16,20 +17,22 @@ use std::sync::mpsc::{Sender, channel};
 const BUILT: &str = "breakerbox_vcam.dll";
 const KEPT: &str = "Breakerbox Camera.dll";
 
-/// Where Windows is told about the class, and where its library is.
-fn class_path() -> String {
-    format!("Software\\Classes\\CLSID\\{CLASS_ID_TEXT}")
+/// The class this Windows needs to know: its own camera service's on
+/// Windows 11, and the one programs load on Windows 10.
+fn class_here() -> &'static str {
+    if windows_makes_cameras() { CLASS_ID_TEXT } else { SHOW_ID_TEXT }
 }
 
-fn keys() -> (Key, Key) {
-    let class = class_path();
+/// Where Windows is told about a class, and where its library is.
+fn keys(class: &str) -> (Key, Key) {
+    let class = format!("Software\\Classes\\CLSID\\{class}");
     (Key { hive: Hive::LocalMachine, path: class.clone() }, Key { hive: Hive::LocalMachine, path: format!("{class}\\InprocServer32") })
 }
 
 /// The library Windows has been told of, if it has and the file is
 /// there. Only looks.
 pub fn registered() -> Option<PathBuf> {
-    let file = PathBuf::from(keys().1.text("")?);
+    let file = PathBuf::from(keys(class_here()).1.text("")?);
     file.is_file().then_some(file)
 }
 
@@ -77,11 +80,12 @@ pub fn keep_library_fresh() {
 }
 
 /// Tells Windows where Breakerbox Camera's library is. Needs Windows'
-/// permission. This one key is all that is written.
+/// permission. This one key is all that is written, until the camera is
+/// switched on in Windows 10 (which puts it in the list of cameras).
 pub fn register() -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let file = library(exe.parent().ok_or_else(|| io::Error::other("no folder"))?)?;
-    let (class, library) = keys();
+    let (class, library) = keys(class_here());
     class.set_text("", CAMERA_NAME)?;
     library.set_text("", &file.to_string_lossy())?;
     library.set_text("ThreadingModel", "Both")
@@ -89,7 +93,12 @@ pub fn register() -> io::Result<()> {
 
 /// Takes the key away again. Needs Windows' permission.
 pub fn unregister() -> io::Result<()> {
-    let (class, library) = keys();
+    forget_windows_10()?;
+    forget(CLASS_ID_TEXT)
+}
+
+fn forget(class: &str) -> io::Result<()> {
+    let (class, library) = keys(class);
     if library.exists() {
         library.remove()?;
     }
@@ -99,11 +108,22 @@ pub fn unregister() -> io::Result<()> {
     Ok(())
 }
 
+/// The camera as Windows 10 has it, out of the list of cameras and
+/// forgotten. Nothing to do where it never was there.
+fn forget_windows_10() -> io::Result<()> {
+    if keys(SHOW_ID_TEXT).0.exists() {
+        let _ = breakerbox_vcam::show::unlist();
+        forget(SHOW_ID_TEXT)?;
+    }
+    Ok(())
+}
+
 /// As Breakerbox is uninstalled: the key goes, where it is this copy's.
 /// Another copy's (a development build's, say) stays.
 pub fn take_away() {
     let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    if keys().1.text("").is_some_and(|file| here.is_some_and(|here| in_folder(&file, &here))) {
+    let ours = |class: &str| keys(class).1.text("").is_some_and(|file| here.as_ref().is_some_and(|here| in_folder(&file, here)));
+    if ours(CLASS_ID_TEXT) || ours(SHOW_ID_TEXT) {
         let _ = unregister();
         breakerbox_vcam::feed::forget_format();
     }
@@ -150,6 +170,11 @@ pub fn offer(on: bool) -> Result<(), String> {
     if registered().is_none() {
         return Err("Breakerbox Camera isn't registered with Windows yet.".to_string());
     }
+    // Windows 10 made into Windows 11 since: the old way out of the list,
+    // or programs would show two.
+    if windows_makes_cameras() {
+        let _ = forget_windows_10();
+    }
     let (stop, stopped) = channel::<()>();
     let (tell, told) = channel::<Result<(), String>>();
     let thread = std::thread::Builder::new()
@@ -184,9 +209,10 @@ mod tests {
 
     #[test]
     fn windows_is_told_of_one_class_and_nothing_else() {
-        let (class, library) = keys();
+        let (class, library) = keys(CLASS_ID_TEXT);
         assert_eq!(class.path, "Software\\Classes\\CLSID\\{7B0E5F2A-4C1D-4E86-9A37-B2D6C8E1F043}");
         assert_eq!(library.path, format!("{}\\InprocServer32", class.path));
+        assert_eq!(keys(SHOW_ID_TEXT).0.path, "Software\\Classes\\CLSID\\{2C9E4B17-6A53-4F0D-8B1E-5D7A90C3F264}");
         assert_eq!((class.hive, library.hive), (Hive::LocalMachine, Hive::LocalMachine));
     }
 

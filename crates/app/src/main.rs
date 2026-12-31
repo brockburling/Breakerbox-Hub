@@ -11,6 +11,7 @@ mod appicons;
 mod autostart;
 mod backup;
 mod behind;
+mod boardfans;
 mod boardlights;
 mod camera;
 mod engine;
@@ -160,7 +161,7 @@ fn main() {
         sources.push(Box::new(Cpu::new()));
     }
     let cooler: Option<Box<dyn engine::Cooler>> =
-        (!test_run).then(|| Box::new(either_cooler(Box::new(Keeper::new(|| HidDevice::open(&find(0x1B1C, 0x0C3F, 0)?).ok())))) as Box<dyn engine::Cooler>);
+        (!test_run).then(|| Box::new(boardfans::beside(Box::new(either_cooler(Box::new(Keeper::new(|| HidDevice::open(&find(0x1B1C, 0x0C3F, 0)?).ok())))))) as Box<dyn engine::Cooler>);
     // The graphics card's lights: like the hub, out of a test run's reach.
     let card = if test_run { None } else { card::open() };
     let memory = (!test_run).then(memory::open);

@@ -46,7 +46,7 @@ const PAWNIO: Driver = Driver {
     license: include_str!("../../../third_party/pawnio/LICENSE.txt"),
     license_file: PAWNIO_LICENSE_FILE,
     there: pawnio_is_there,
-    trouble: "PawnIO (for memory lights and processor temperature) couldn't be. You can install it later from pawnio.eu.",
+    trouble: "PawnIO (for memory lights, processor temperature and motherboard fans) couldn't be. You can install it later from pawnio.eu.",
     test_note: "pawnio-asked.txt",
 };
 

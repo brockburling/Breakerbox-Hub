@@ -14,7 +14,13 @@ use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, s, w};
 
 /// Breakerbox Camera offered to other programs, for as long as this is
 /// kept. The library must be registered with Windows first.
-pub struct Offered(IMFVirtualCamera);
+pub struct Offered(Option<IMFVirtualCamera>);
+
+/// Whether this Windows adds cameras to its own camera service, as
+/// Windows 11 does. Without it, the camera is one that programs load.
+pub fn windows_makes_cameras() -> bool {
+    make_camera().is_some()
+}
 
 /// Windows' own call that makes a camera out of a program, as its header
 /// (mfvirtualcamera.h) gives it.
@@ -34,7 +40,12 @@ fn make_camera() -> Option<MakeCamera> {
 
 impl Offered {
     pub fn start() -> Result<Offered, String> {
-        let make = make_camera().ok_or("Breakerbox Camera needs Windows 11.")?;
+        let Some(make) = make_camera() else {
+            // Windows 10: in the list for as long as the switch is on,
+            // Breakerbox Hub running or not.
+            crate::show::list()?;
+            return Ok(Offered(None));
+        };
         let said = |what: &str, err: windows::core::Error| format!("{what}: {}", err.message());
         // SAFETY: plain calls into Windows with zero-ended texts.
         unsafe {
@@ -60,7 +71,7 @@ impl Offered {
             }
             let camera = IMFVirtualCamera::from_raw(made);
             camera.Start(None::<&windows::Win32::Media::MediaFoundation::IMFAsyncCallback>).map_err(|err| said("Windows wouldn't start the camera", err))?;
-            Ok(Offered(camera))
+            Ok(Offered(Some(camera)))
         }
     }
 }
@@ -69,7 +80,14 @@ impl Drop for Offered {
     fn drop(&mut self) {
         // SAFETY: ours, taken away as Windows asks.
         unsafe {
-            let _ = self.0.Remove();
+            match &self.0 {
+                Some(camera) => {
+                    let _ = camera.Remove();
+                }
+                None => {
+                    let _ = crate::show::unlist();
+                }
+            }
         }
     }
 }

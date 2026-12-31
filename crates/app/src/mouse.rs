@@ -231,9 +231,20 @@ mod real {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    /// Receivers a wireless Logitech mouse sits behind (as device 1), and
-    /// mice plugged in by cable (which answer as 0xFF).
-    const PLACES: [(u16, u8); 6] = [(0xC53A, 1), (0xC547, 1), (0xC539, 1), (0xC098, 0xFF), (0xC099, 0xFF), (0xC095, 0xFF)];
+    /// Receivers a wireless Logitech gaming mouse sits behind (as device 1).
+    const RECEIVERS: [u16; 8] = [0xC53A, 0xC547, 0xC539, 0xC53D, 0xC53F, 0xC541, 0xC545, 0xC54D];
+    /// Gaming mice plugged in by cable, which answer as 0xFF. (The numbers
+    /// are from the open projects libratbag and Solaar, 2026-12-30.)
+    const PLUGGED: [u16; 28] = [
+        // The G502s: X, X LIGHTSPEED, X PLUS, HERO, LIGHTSPEED, Proteus Spectrum and the first.
+        0xC099, 0xC098, 0xC095, 0xC08B, 0xC08D, 0xC332, 0xC07D,
+        // G PRO, PRO Wireless and SUPERLIGHT.
+        0xC085, 0xC08C, 0xC088, 0xC094,
+        // G102 and G203, G302, G303, G402, G403.
+        0xC084, 0xC092, 0xC09D, 0xC07F, 0xC080, 0xC097, 0xC07E, 0xC083, 0xC08F, 0xC082,
+        // G703, G705, G900, G903, MX518.
+        0xC087, 0xC090, 0xC096, 0xC081, 0xC086, 0xC091, 0xC08E,
+    ];
     /// How often the mouse is looked at while the page is open, and
     /// while it isn't.
     const WATCHED: Duration = Duration::from_secs(1);
@@ -360,7 +371,7 @@ mod real {
             if wanted && !has {
                 self.ears = None;
                 if let Ok(Some(place)) = self.mouse.report_buttons(true) {
-                    self.ears = Live::start(self.product, self.index, place, Vec::new(), |_, _| {});
+                    self.ears = Live::start((self.product, self.index, place), &self.name, Vec::new(), |_, _| {});
                 }
             } else if !wanted && self.ears.take().is_some() {
                 let _ = (0..3).any(|_| self.mouse.report_buttons(false).is_ok());
@@ -386,11 +397,11 @@ mod real {
             }
             self.mouse.set_settings_from(SettingsFrom::Pc).map_err(wrong)?;
             let place = self.mouse.report_buttons(true).map_err(wrong)?.ok_or("The mouse refused the change.")?;
-            if !self.act_as(acts_as(&self.buttons)) {
+            if !self.act_as(acts_as(&self.name, &self.buttons)) {
                 return Err("The mouse refused the change.".to_string());
             }
             let back = back.clone();
-            self.live = Live::start(self.product, self.index, place, self.buttons.clone(), move |what, down| {
+            self.live = Live::start((self.product, self.index, place), &self.name, self.buttons.clone(), move |what, down| {
                 let _ = back.send(Ask::Pressed(what, down));
             });
             if self.live.is_none() { Err("The mouse's buttons can't be listened to.".to_string()) } else { Ok(()) }
@@ -457,7 +468,7 @@ mod real {
         fn new_jobs(&mut self) {
             if let Some(live) = &self.live {
                 live.set(self.buttons.clone());
-                self.act_as(acts_as(&self.buttons));
+                self.act_as(acts_as(&self.name, &self.buttons));
             }
         }
     }
@@ -534,7 +545,7 @@ mod real {
     /// itself when it answers.
     fn find() -> (bool, Option<Found>) {
         let mut plugged = false;
-        for (product, index) in PLACES {
+        for (product, index) in RECEIVERS.map(|product| (product, 1)).into_iter().chain(PLUGGED.map(|product| (product, 0xFF))) {
             let Some(parts) = parts_of(product) else { continue };
             plugged = true;
             let mut mouse = Device::new(parts, index);
@@ -914,7 +925,7 @@ mod tests {
                 println!("WITH MEMORY ON {:?}", mice.look().own_memory);
             }
             assert_eq!(now.own_memory, Some(false));
-            assert_eq!(during, Some((false, crate::mouse_live::acts_as(&now.buttons))));
+            assert_eq!(during, Some((false, crate::mouse_live::acts_as(&now.name, &now.buttons))));
             assert!(after.is_some_and(|(own, acts)| own && acts[..11] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]));
         }
         let _ = std::fs::remove_dir_all(&dir);

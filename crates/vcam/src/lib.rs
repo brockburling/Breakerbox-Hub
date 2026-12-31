@@ -1,6 +1,7 @@
 //! Breakerbox Camera: a camera other programs can pick, which shows the
 //! picture Breakerbox Hub sends it (the real camera's, with effects).
-//! Windows' own camera service loads this library to be that camera.
+//! On Windows 11 Windows' own camera service loads this library to be
+//! that camera; on Windows 10 the program using the camera does.
 
 pub mod shared;
 
@@ -12,3 +13,5 @@ pub use com::{DllCanUnloadNow, DllGetClassObject};
 pub mod feed;
 #[cfg(windows)]
 pub mod probe;
+#[cfg(windows)]
+pub mod show;

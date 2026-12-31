@@ -1,5 +1,7 @@
-//! The temperatures Breakerbox can read. Reading one never changes a device.
+//! The temperatures Breakerbox can read, which never changes a device, and
+//! the motherboard's own fan headers (`board`), which can be set.
 
+pub mod board;
 pub mod cpu;
 pub mod gpu;
 pub mod pawnio;

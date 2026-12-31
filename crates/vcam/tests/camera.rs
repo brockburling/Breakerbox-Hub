@@ -19,6 +19,8 @@ fn breakerbox_camera_gives_pictures_on_this_pc() {
     // SAFETY: plain calls into Windows and into the library's own door,
     // with pointers that live through each call.
     unsafe {
+        // A block of its own, clear of a camera really in use.
+        std::env::set_var("BREAKERBOX_CAMERA_BLOCK", "BreakerboxCameraTest");
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_LITE).expect("Windows' media part");
         let mut factory = std::ptr::null_mut();

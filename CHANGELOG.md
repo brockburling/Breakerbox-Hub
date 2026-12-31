@@ -1,5 +1,30 @@
 Breakerbox Hub changes
 
+1.3.0 (2026-12-30)
+
+- Motherboard fans: fans plugged into the motherboard now show up on the Cooling page, with the same speeds, curves and presets as every other fan. The motherboard stays in charge of a fan until you pick a preset for the fan, and gets the fan back when Breakerbox closes. This needs PawnIO, the small driver Breakerbox already uses for processor temperature, and covers most boards from the last ten years with a Nuvoton or ITE fan chip.
+- If Fan Control, Argus Monitor or SpeedFan is running, Breakerbox leaves the motherboard's fans to that app.
+- Memory lights no longer pause while Easy Anti-Cheat, BattlEye or Riot Vanguard is running. FACEIT is the only anti-cheat that still pauses them.
+- Breakerbox Camera now works on Windows 10, in 64-bit apps like Discord, OBS and most browsers. While Breakerbox is closed, the camera stays in the list and shows a plain picture with the camera's name.
+
+1.2.4 (2026-12-30)
+
+- Added the Logitech G502 HERO to the Mouse page, with speeds, profiles and button remapping. Many more Logitech gaming mice are now recognized too, by cable or by their wireless receiver.
+- Fixed: the Corsair K100 didn't follow the lighting. The same fix covers the K65 RGB Mini, K70 RGB Pro and K70 Pro Mini Wireless.
+- Fixed: some Logitech devices were listed as "HID VHF Driver" instead of by name.
+- Fixed: the screen on an iCUE LINK cooler was shown as a second pump with no reading, and its lights weren't counted, which could make other lights on the hub flicker. More iCUE LINK fans, coolers and pumps are recognized too, including LX and RX MAX fans and TITAN coolers.
+- Smoother breathing and other moving effects on iCUE LINK fans: colors are sent about twice as often, without a hitch each time speeds are read.
+- Camera: the preview now fits the window. In a wide window the effects sit beside the picture, so there's no scrolling to reach them.
+- While a game's anti-cheat is running, the memory's lights keep the color they already have. The message on Home and Lighting now says so.
+
+1.2.3 (2026-12-29)
+
+- Fans on an iCUE LINK hub: Breakerbox now keeps sending the fans their color, even when the color hasn't changed or the lights are off. This is meant to stop fans from briefly flashing lights of their own.
+
+1.2.2 (2026-12-29)
+
+- Fans on an iCUE LINK hub: fewer messages to the hub, to help with lights that flicker now and then. Colors are no longer sent again every 10 minutes, small speed changes are sent every 5 seconds at most, and speeds are read less often while the window is open. A fan that needs to speed up quickly still does so right away.
+
 1.2.1 (2026-12-29)
 
 - Fixed: undo and redo closed the fan curve you had open. It now stays open and shows the curve you went back to.

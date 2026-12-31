@@ -405,12 +405,29 @@ impl Made {
                 Feature(bytes) => self.wire.set_feature(&bytes)?,
                 Ask(bytes) => {
                     self.wire.write(&bytes)?;
-                    self.wire.read()?;
+                    if matches!(self.talk, CorsairNew(..)) {
+                        self.answer_to(bytes[2])?;
+                    } else {
+                        self.wire.read()?;
+                    }
                 }
                 Rest(millis) => std::thread::sleep(std::time::Duration::from_millis(millis)),
             }
         }
         Ok(())
+    }
+
+    /// Corsair's newer ones: the answer to `asked`. They also say things
+    /// nobody asked for (a key, the wheel), which are passed over.
+    fn answer_to(&mut self, asked: u8) -> Result<Option<Vec<u8>>, String> {
+        for _ in 0..16 {
+            match self.wire.read()? {
+                Some(said) if said.get(2).is_none_or(|about| *about == asked) => return Ok(Some(said)),
+                Some(_) => {}
+                None => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     /// Corsair's newer ones: who is spoken to, wired.
@@ -459,9 +476,14 @@ impl Made {
                     self.door = 0x01;
                     return Ok(());
                 }
+                // These answer at both ways in, and light up through this one alone
+                // (OpenRGB's own notes, read 2026-12-30): not asked.
+                if matches!(self.row.1, 0x1B7C | 0x1B7D | 0x1BC5 | 0x1BB3 | 0x1BAF | 0x1BB6 | 0x1BD3) {
+                    return Ok(());
+                }
                 // Two ways in to the lights are in use. The first that isn't refused is it.
                 self.wire.write(&padded(size, &[0, mark, 0x0D, 0x00, 0x22]))?;
-                if self.wire.read()?.is_some_and(|said| said.get(3).is_some_and(|refused| *refused > 0)) {
+                if self.answer_to(0x0D)?.is_some_and(|said| said.get(3).is_some_and(|refused| *refused > 0)) {
                     self.door = 0x01;
                 }
                 self.tell(vec![Ask(padded(size, &[0, mark, 0x05, 0x01, 0x00]))])
@@ -813,6 +835,25 @@ mod tests {
     }
 
     #[test]
+    fn the_k100_is_lit_by_its_one_way_in_whatever_else_it_says() {
+        // Keys and the wheel in between, and a refusal at the way in.
+        let answers: [&[u8]; 5] = [&[0, 1, 2, 9, 9], &[0, 8, 1, 0], &[0, 3, 5, 5], &[0, 8, 2, 0], &[0, 8, 0x0D, 3]];
+        for pid in [0x1B7C, 0x1B7D, 0x1BC5] {
+            let (mut one, bench) = made(CORSAIR, pid, (1025, 0), &answers);
+            let before = bench.written().len();
+            one.show(&[[1, 2, 3]; 193]).unwrap();
+            let sent = &bench.written()[before..];
+            assert_eq!(&sent[0][1..5], &[0x08, 0x0D, 1, 0x22]);
+            assert_eq!(&sent[1][1..14], &[0x08, 0x06, 1, 0x45, 0x02, 0, 0, 0x12, 0, 1, 2, 3, 1], "each light's color together, after the kind of look");
+        }
+        // Another keyboard is still asked, and its answer is told from a key pressed just then.
+        let (mut other, bench) = made(CORSAIR, 0x1BFD, (65, 0), &[&[0, 8, 1, 0], &[0, 8, 2, 0], &[0, 3, 1, 7], &[0, 8, 0x0D, 0]]);
+        let before = bench.written().len();
+        other.show(&[[1, 2, 3]; 123]).unwrap();
+        assert_eq!(bench.written()[before][4], 0x22);
+    }
+
+    #[test]
     fn corsair_keyboards_old_and_new_are_spoken_to_and_go_on_typing() {
         let (mut old, bench) = made(CORSAIR, 0x1B49, (65, 65), &[]);
         let told = bench.written();
@@ -826,8 +867,8 @@ mod tests {
         assert_eq!((look.len(), &look[0][1..6], &look[3][1..6], &look[11][1..6]), (13, &[0x7F, 1, 60, 0, 1][..], &[0x07, 0x28, 1, 3, 1][..], &[0x07, 0x28, 3, 3, 2][..]));
         assert_eq!(look[12][1..4], [0x07, 0x04, 0x01]);
         // A newer one that refuses the first way in is spoken to by the second.
-        let fine: &[u8] = &[0, 0, 0, 0];
-        let (mut new, bench) = made(CORSAIR, 0x1B9B, (65, 1), &[fine, fine, &[0, 0, 0, 3], fine]);
+        let fine: &[u8] = &[0];
+        let (mut new, bench) = made(CORSAIR, 0x1B9B, (65, 1), &[fine, fine, &[0, 8, 0x0D, 3], fine]);
         let before = bench.written().len();
         new.show(&[[1, 2, 3], [4, 5, 6], [7, 8, 9]]).unwrap();
         let sent = &bench.written()[before..];

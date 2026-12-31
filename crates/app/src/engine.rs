@@ -24,9 +24,10 @@ pub const COOLING_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How often the speeds alone are read between rounds, while a window
 /// keeps asking for them.
-pub const SPEEDS_EVERY: Duration = Duration::from_millis(200);
+pub const SPEEDS_EVERY: Duration = Duration::from_secs(1);
 /// How long after the last ask the speeds go on being read.
-const SPEEDS_ASKED_FOR: Duration = Duration::from_secs(1);
+/// (Longer than `SPEEDS_EVERY`, or they would stop between two asks.)
+const SPEEDS_ASKED_FOR: Duration = Duration::from_millis(2500);
 
 /// How many seconds the processor's temperature is smoothed over before
 /// fans follow it.
@@ -53,6 +54,10 @@ pub trait Cooler: Send {
     /// read by itself between rounds. Changes nothing.
     fn speeds(&mut self) -> Vec<(String, u16)> {
         Vec::new()
+    }
+    /// How often lights that stand still were sent to it.
+    fn colors_sent(&self) -> u32 {
+        0
     }
     /// How often it said no and was asked again, and how often it had to
     /// be taken charge of again.
@@ -142,11 +147,12 @@ impl Saved {
 
     /// Starts each fan seen for the first time on Balanced, where that
     /// preset still exists: not the pump, not a fan seen before, and not
-    /// one the user set to a steady speed. Says whether any was.
+    /// one the user set to a steady speed. One on the motherboard stays
+    /// the board's until the user gives it a preset. Says whether any was.
     fn start_new(&mut self, now: &[Seen]) -> bool {
         let Some(balanced) = self.presets().iter().find(|preset| preset.name == "Balanced").map(|preset| preset.id) else { return false };
         let mut any = false;
-        for fan in now.iter().filter(|fan| !fan.pump) {
+        for fan in now.iter().filter(|fan| !fan.pump && !fan.serial.starts_with(crate::boardfans::BOARD)) {
             let known = self.seen.iter().any(|seen| seen.serial == fan.serial);
             let steady = self.steady.as_ref().is_some_and(|steady| steady.contains(&fan.serial));
             if !known && !steady && !self.assigned.contains_key(&fan.serial) {
@@ -231,7 +237,7 @@ impl<T: Transport + Send> Cooler for Keeper<T> {
             fans: status
                 .fans
                 .into_iter()
-                .map(|fan| FanInfo { channel: fan.channel, pump: fan.kind != breakerbox_link::Kind::Fan, serial: fan.serial, name: None, rules: Vec::new(), preset: None, rpm: fan.rpm, celsius: fan.celsius, percent: fan.percent })
+                .map(|fan| FanInfo { channel: fan.channel, pump: fan.kind != breakerbox_link::Kind::Fan, serial: fan.serial, name: None, rules: Vec::new(), preset: None, rpm: fan.rpm, celsius: fan.celsius, percent: fan.percent, note: None })
                 .collect(),
             coolant: status.coolant,
             showing: None,
@@ -254,6 +260,9 @@ impl<T: Transport + Send> Cooler for Keeper<T> {
     }
     fn troubles(&self) -> (u32, u32) {
         Keeper::troubles(self)
+    }
+    fn colors_sent(&self) -> u32 {
+        Keeper::colors_sent(self)
     }
 }
 
@@ -278,9 +287,12 @@ pub trait Card: Send {
     fn round(&mut self, wanted: Option<[u8; 3]>, held: Option<&str>) -> CardLights;
 }
 
-/// How long between two sends of moving lights: twenty a second. The
-/// hub takes about seventy (measured on the user's, 2026-12-22).
-const PAINT_EVERY: Duration = Duration::from_millis(50);
+/// The rest between two sends of moving lights, as OpenLinkHub has it: about
+/// thirty a second, as a send takes some 14 ms itself (the hub takes
+/// about seventy a second, measured on the user's, 2026-12-22).
+const PAINT_EVERY: Duration = Duration::from_millis(20);
+/// And of lights that stand still.
+const STILL_EVERY: Duration = Duration::from_millis(50);
 
 /// How long a fan found by its speed runs at full before everything goes
 /// back to its presets by itself.
@@ -317,7 +329,8 @@ fn spin_settings(usual: &[FanSetting], seen: &[Seen], chosen: &str) -> Vec<FanSe
     let steady = |percent: u8| vec![Rule { follows: breakerbox_cooling::Follows::Fixed(percent), curve: Curve::new(Vec::new()) }];
     seen.iter()
         .filter_map(|fan| {
-            if fan.pump {
+            // One on the motherboard may cool the processor: only ever sped up.
+            if fan.pump || (fan.serial != chosen && fan.serial.starts_with(crate::boardfans::BOARD)) {
                 usual.iter().find(|setting| setting.serial == fan.serial).cloned()
             } else {
                 // The others may go all the way down, so the one is plain
@@ -700,7 +713,7 @@ pub fn spawn_all(
                 cooling.fans = saved
                     .seen
                     .iter()
-                    .map(|seen| FanInfo { channel: seen.channel, pump: seen.pump, serial: seen.serial.clone(), name: None, rpm: None, celsius: None, percent: None, rules: Vec::new(), preset: None })
+                    .map(|seen| FanInfo { channel: seen.channel, pump: seen.pump, serial: seen.serial.clone(), name: None, rpm: None, celsius: None, percent: None, rules: Vec::new(), preset: None, note: None })
                     .collect();
             }
             for fan in &mut cooling.fans {
@@ -812,7 +825,11 @@ pub fn spawn_all(
                             cooling = dressed(round(true, &mut cooler, &in_force(&settings, full_fans, &saved.seen), &mut sources, &mut latest), &mut saved, &showing);
                             next_round = Some(Instant::now() + cooling_interval);
                             log.stands("hub", format!("{:?}, said no and was asked again, taken charge of again: {:?}", cooling.state, cooler.as_ref().map_or((0, 0), |cooler| cooler.troubles())));
-                            log.stands("fans and pump", format!("{} of {} answer", cooling.fans.iter().filter(|fan| fan.rpm.is_some()).count(), cooling.fans.len()));
+                            log.stands("steady colors changed on the hub, times", cooler.as_ref().map_or(0, |cooler| cooler.colors_sent()).to_string());
+                            log.stands("fans and pump", {
+                                let silent: Vec<String> = cooling.fans.iter().filter(|fan| fan.rpm.is_none()).map(|fan| fan.channel.to_string()).collect();
+                                format!("{} of {} answer{}", cooling.fans.len() - silent.len(), cooling.fans.len(), if silent.is_empty() { String::new() } else { format!(", silent: {}", silent.join(" ")) })
+                            });
                             if fresh.take() && spinning.borrow().is_none() {
                                 settings = saved.settings();
                             }
@@ -833,13 +850,20 @@ pub fn spawn_all(
                                 next_speeds = None;
                             }
                         }
-                        // Moving lights are sent again many times a second
-                        // for as long as the cooler has something moving.
+                        // The lights are sent again many times a second, also
+                        // when they stand still (see `Keeper::paint`).
                         if next_round.is_none() {
                             next_paint = None;
                         } else if next_paint.is_none_or(|when| when <= now) {
-                            let moving = cooler.as_mut().is_some_and(|cooler| cooler.paint());
-                            next_paint = Some(Instant::now() + if moving { PAINT_EVERY } else { cooling_interval });
+                            let painted = cooler.as_mut().is_some_and(|cooler| cooler.paint());
+                            log.painted(painted);
+                            next_paint = Some(Instant::now() + if !painted {
+                                cooling_interval
+                            } else if saved.lighting.effect != LightEffect::Steady || saved.lighting.made().next().is_some() || saved.lighting.layers.iter().any(|layer| layer.on && layer.motion != breakerbox_core::LayerMotion::Steady) {
+                                PAINT_EVERY
+                            } else {
+                                STILL_EVERY
+                            });
                         }
                         if next_read.is_some_and(|when| when <= now) {
                             // A round has just read them, where cooling is on.
@@ -1251,7 +1275,7 @@ mod tests {
                 (true, None) => CoolingState::InCharge,
             };
             let fans = if state == CoolingState::InCharge {
-                vec![FanInfo { channel: 2, pump: false, serial: "FAN-A".into(), name: None, rpm: Some(800), celsius: Some(25.0), percent: Some(40), rules: Vec::new(), preset: None }]
+                vec![FanInfo { channel: 2, pump: false, serial: "FAN-A".into(), name: None, rpm: Some(800), celsius: Some(25.0), percent: Some(40), rules: Vec::new(), preset: None, note: None }]
             } else {
                 Vec::new()
             };

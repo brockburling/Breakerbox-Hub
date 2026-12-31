@@ -10,6 +10,7 @@ Hardware it works with
 - Corsair LS100 light strips and K70 RGB PRO keyboard
 - Corsair memory lights, on AMD motherboards
 - Logitech Lightspeed mice, and the light on a POWERPLAY mat (tried with a mouse on POWERPLAY)
+- Fans on the motherboard's own headers, on most boards with a Nuvoton or ITE fan chip (new)
 - NVIDIA graphics cards: temperature and fans, and the lights on some cards (seen working on one RTX 4080)
 - ASRock motherboard lights on boards that use Polychrome over USB (seen working on an X670E Steel Legend)
 - Most microphones and outputs. Made with an Elgato Wave:3
@@ -35,6 +36,7 @@ Cooling
 - Customizable speeds or curves for each fan and the pump
 - Curves that follow your graphics card, processor, coolant or a fan's own sensor
 - Graphics card fan control
+- Motherboard fan control (new)
 - Import curves from iCUE and Fan Control
 
 Lighting
@@ -74,10 +76,10 @@ The app
 
 What it needs
 
-- Windows 10 or 11, 64-bit. Breakerbox Camera needs Windows 11
+- Windows 10 or 11, 64-bit. On Windows 10, Breakerbox Camera works in 64-bit apps like Discord, OBS and most browsers, but not in Windows' own Camera app
 - Administrator permission. The About page says what it is used for
 - For the microphone and sound channels: usbip-win2, a free, open driver. Setup offers it, and you can leave it out. Restart the PC after it is installed
-- For processor temperature (AMD and Intel) and memory lights: PawnIO, a signed driver. Setup offers it too. On AMD, AMD's Ryzen Master Monitoring SDK works for the temperature instead
+- For processor temperature (AMD and Intel), memory lights and motherboard fans: PawnIO, a signed driver. Setup offers it too. On AMD, AMD's Ryzen Master Monitoring SDK works for the temperature instead
 - Background blur works on any PC and uses the processor. With an NVIDIA RTX card and NVIDIA's video effects installed, the graphics card does it instead
 - On Windows N editions: Microsoft's Media Feature Pack, a free optional feature in Windows' settings
 
@@ -105,7 +107,8 @@ These are built, but nobody has fully tried them on real hardware:
 - Redragon mice keep their color in their own memory, so they only get a steady one
 - Mouse buttons remapped live, in games and after sleep. Some games may ignore them
 - Everything after the PC sleeps and wakes
-- Windows 10
+- Windows 10, and Breakerbox Camera on it
+- Motherboard fan headers. Reading the speeds was tried on one ASRock board, and setting them hasn't been tried yet
 - Setup installing usbip-win2 on a PC that doesn't have it yet
 - Background blur on a PC with AMD or Intel graphics. It was only tried on test pictures
 - Quitting or updating while a game plays through a channel

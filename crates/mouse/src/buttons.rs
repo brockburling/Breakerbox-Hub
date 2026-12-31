@@ -14,6 +14,32 @@ const JOB: usize = 4;
 /// The G502 X's buttons, in the mouse's own order.
 pub const G502_X: [&str; 11] = ["Left button", "Right button", "Wheel click", "Side button, back", "Thumb button", "Side button, forward", "Wheel tilt left", "Wheel tilt right", "Button behind the wheel", "Upper button by the left button", "Lower button by the left button"];
 
+/// The G502s before it (the HERO, the LIGHTSPEED, the first ones) have
+/// the same eleven buttons in another order, as the open project
+/// libratbag's drawing of them numbers them (read 2026-12-30).
+pub const G502_BEFORE: [&str; 11] = [G502_X[0], G502_X[1], G502_X[2], G502_X[3], G502_X[5], G502_X[4], G502_X[10], G502_X[9], G502_X[8], G502_X[7], G502_X[6]];
+
+/// The names of a mouse's buttons, in its own order, where Breakerbox knows them.
+pub fn names_of(mouse: &str, buttons: usize) -> Option<&'static [&'static str; 11]> {
+    if buttons != G502_X.len() || !mouse.contains("G502") {
+        None
+    } else if mouse.contains("G502 X") {
+        Some(&G502_X)
+    } else {
+        Some(&G502_BEFORE)
+    }
+}
+
+/// Which way tilting the wheel scrolls, for the button that is its tilt: `Some(true)` is right.
+pub fn tilts(mouse: &str, button: usize) -> Option<bool> {
+    let names = if mouse.contains("G502") && !mouse.contains("G502 X") { &G502_BEFORE } else { &G502_X };
+    match names.get(button) {
+        Some(name) if *name == G502_X[6] => Some(false),
+        Some(name) if *name == G502_X[7] => Some(true),
+        _ => None,
+    }
+}
+
 /// One button's job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
@@ -556,6 +582,19 @@ mod tests {
         fn receive(&mut self) -> Result<Option<Vec<u8>>, String> {
             Ok(self.answer.take())
         }
+    }
+
+    #[test]
+    fn the_older_g502s_have_the_same_buttons_in_an_order_of_their_own() {
+        let mut sorted = [G502_X, G502_BEFORE];
+        sorted.iter_mut().for_each(|names| names.sort_unstable());
+        assert_eq!(sorted[0], sorted[1]);
+        let hero = names_of("G502 HERO Gaming Mouse", 11).unwrap();
+        assert_eq!((hero[4], hero[5], hero[7]), ("Side button, forward", "Thumb button", "Upper button by the left button"));
+        assert_eq!(names_of("G502 X LIGHTSPEED", 11), Some(&G502_X));
+        assert!(names_of("PRO Wireless", 8).is_none() && names_of("G502 HERO Gaming Mouse", 8).is_none());
+        assert_eq!([6, 7, 9, 10].map(|button| tilts("G502 HERO Gaming Mouse", button)), [None, None, Some(true), Some(false)]);
+        assert_eq!([6, 7, 9, 10].map(|button| tilts("G502 X LIGHTSPEED", button)), [Some(false), Some(true), None, None]);
     }
 
     #[test]

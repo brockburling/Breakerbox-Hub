@@ -123,7 +123,7 @@ impl Keeper {
             let percent = target(&setting, kind, &now, self.last.get(&serial).copied());
             state.wanted.insert(one.place, percent);
             self.last.insert(serial.clone(), percent);
-            fans.push(FanInfo { channel: at as u8 + 1, pump: one.pump, serial, name: None, rules: Vec::new(), preset: None, rpm: one.rpm, celsius: state.liquid.filter(|_| one.pump), percent: Some(percent) });
+            fans.push(FanInfo { channel: at as u8 + 1, pump: one.pump, serial, name: None, rules: Vec::new(), preset: None, rpm: one.rpm, celsius: state.liquid.filter(|_| one.pump), percent: Some(percent), note: None });
         }
         let state_now = if fans.is_empty() { CoolingState::NotAnswering } else { CoolingState::InCharge };
         Cooling { fans, coolant: state.liquid, ..Cooling::only(state_now) }
@@ -185,6 +185,10 @@ impl Cooler for Either {
 
     fn speeds(&mut self) -> Vec<(String, u16)> {
         self.hub.speeds()
+    }
+
+    fn colors_sent(&self) -> u32 {
+        self.hub.colors_sent()
     }
 
     fn troubles(&self) -> (u32, u32) {

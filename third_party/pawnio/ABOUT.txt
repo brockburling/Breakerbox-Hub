@@ -1,4 +1,4 @@
-PawnIO, by namazso: the signed driver Breakerbox uses to reach the lights on memory sticks and to read the processor's temperature.
+PawnIO, by namazso: the signed driver Breakerbox uses to reach the lights on memory sticks, to read the processor's temperature, and to run the fans plugged into the motherboard.
 
 PawnIO_setup.exe is PawnIO's own installer, version 2.2.0, unchanged, as downloaded on 2026-12-22 from
 https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe
@@ -9,9 +9,10 @@ PawnIO's source is at https://github.com/namazso/PawnIO under the GNU General Pu
 version 2 or later, with an added permission for programs that talk to it through device IO control.
 LICENSE.txt is that licence. PawnIO's home page is https://pawnio.eu/
 
-The modules folder has three of PawnIO's own signed modules, unchanged, from https://github.com/namazso/PawnIO.Modules
+The modules folder has four of PawnIO's own signed modules, unchanged, from https://github.com/namazso/PawnIO.Modules
 under the GNU Lesser General Public License, version 2.1 or later (LICENSE.txt there):
-SmbusPIIX4.bin for memory lights, and IntelMSR.bin and AMDFamily17.bin (release 0.2.12, downloaded 2026-12-27) for
+SmbusPIIX4.bin for memory lights, LpcIO.bin for the motherboard's fans (release 0.2.9, SHA-256 of LpcIO.bin
+4247d588b9da9c598a65c6f5b8255a90bedee510ee1c354f9a909a2f959cd4df, downloaded 2026-12-30), and IntelMSR.bin and AMDFamily17.bin (release 0.2.12, downloaded 2026-12-27) for
 the processor's temperature.
 
 Breakerbox does not change PawnIO. FACEIT's anti-cheat does not start while PawnIO is installed.

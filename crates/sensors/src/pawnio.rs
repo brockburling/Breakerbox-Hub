@@ -134,7 +134,7 @@ pub fn open(which: &Which) -> Result<Box<dyn Door>, String> {
 }
 
 #[cfg(windows)]
-mod real {
+pub(crate) mod real {
     use super::Door;
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0};
@@ -165,6 +165,11 @@ mod real {
 
     impl Driver {
         pub fn open(module: &[u8], over_pci: bool) -> Result<Driver, String> {
+            Driver::open_under(module, over_pci.then_some(r"Global\Access_PCI"))
+        }
+
+        /// With the lock of Windows' that every program doing the same takes, by name.
+        pub fn open_under(module: &[u8], lock: Option<&str>) -> Result<Driver, String> {
             // SAFETY: opens PawnIO's device by its documented name and
             // hands it the module's bytes with their true length; the lock
             // is made by name with no special rights.
@@ -173,7 +178,7 @@ mod real {
                 if driver == INVALID_HANDLE_VALUE {
                     return Err(format!("PawnIO isn't installed, or wouldn't open ({}).", std::io::Error::last_os_error()));
                 }
-                let lock = if over_pci { CreateMutexW(std::ptr::null(), 0, wide(r"Global\Access_PCI").as_ptr()) } else { std::ptr::null_mut() };
+                let lock = lock.map_or(std::ptr::null_mut(), |lock| CreateMutexW(std::ptr::null(), 0, wide(lock).as_ptr()));
                 let opened = Driver { driver, lock };
                 let mut returned = 0u32;
                 if DeviceIoControl(driver, LOAD, module.as_ptr().cast(), module.len() as u32, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut()) == 0 {
@@ -181,6 +186,35 @@ mod real {
                 }
                 Ok(opened)
             }
+        }
+
+        /// Takes the lock for several questions in a row. `false`: another program has it.
+        pub fn hold(&mut self) -> bool {
+            // SAFETY: a live lock handle, or none.
+            self.lock.is_null() || matches!(unsafe { WaitForSingleObject(self.lock, 200) }, WAIT_OBJECT_0 | WAIT_ABANDONED)
+        }
+
+        pub fn release(&mut self) {
+            if !self.lock.is_null() {
+                // SAFETY: given back by the thread that took it.
+                unsafe { ReleaseMutex(self.lock) };
+            }
+        }
+
+        /// One of the module's functions, the lock already held: its
+        /// answer, or nothing for one that has none. `None` when refused.
+        pub fn call(&mut self, function: &str, numbers: &[u64], answers: bool) -> Option<u64> {
+            let mut input = vec![0u8; NAME + numbers.len() * 8];
+            let length = function.len().min(NAME - 1);
+            input[..length].copy_from_slice(&function.as_bytes()[..length]);
+            for (place, number) in numbers.iter().enumerate() {
+                input[NAME + place * 8..NAME + place * 8 + 8].copy_from_slice(&number.to_le_bytes());
+            }
+            let (mut output, mut returned) = (0u64, 0u32);
+            let room = if answers { 8 } else { 0 };
+            // SAFETY: both buffers are alive for the call and passed with their true lengths.
+            let done = unsafe { DeviceIoControl(self.driver, EXECUTE, input.as_ptr().cast::<c_void>(), input.len() as u32, (&mut output as *mut u64).cast::<c_void>(), room, &mut returned, std::ptr::null_mut()) };
+            (done != 0 && returned == room).then_some(output)
         }
     }
 

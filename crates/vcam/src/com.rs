@@ -13,11 +13,12 @@ use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToS
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE};
-use windows::core::{BOOL, ComObject, GUID, HRESULT, HSTRING, IUnknown, IUnknownImpl, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
+use windows::core::{BOOL, ComObject, GUID, HRESULT, HSTRING, IUnknown, IUnknownImpl, Interface, PCWSTR, PWSTR, Ref, Result, implement, s, w};
 
 /// A Media Foundation object, which may be used from any thread.
-struct Free<T>(T);
+pub(crate) struct Free<T>(pub(crate) T);
 // SAFETY: Media Foundation's own objects (attribute stores, event
 // queues, descriptors) are free-threaded.
 unsafe impl<T> Send for Free<T> {}
@@ -30,7 +31,7 @@ impl<T> std::ops::Deref for Free<T> {
     }
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -44,26 +45,42 @@ const NO_GUID: GUID = GUID::zeroed();
 fn block() -> Option<&'static Block> {
     static OURS: std::sync::OnceLock<Block> = std::sync::OnceLock::new();
     if OURS.get().is_none()
-        && let Some(made) = make_block()
+        // System, administrators, Windows' camera service, and whoever is
+        // signed in. In a test run inside an ordinary program, the name
+        // every session sees may be refused: one of the session's own then.
+        && let Some(made) = make_block(&crate::shared::block_names(), w!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;LS)(A;;GA;;;IU)"))
     {
         let _ = OURS.set(made);
     }
     OURS.get()
 }
 
-fn make_block() -> Option<Block> {
+/// The same where an ordinary program loads this library itself, as on
+/// Windows 10: a block of the session's own, so that every program
+/// using the camera, with administrator permission or without, has the
+/// same one, and Breakerbox Hub too.
+pub(crate) fn session_block() -> Option<&'static Block> {
+    static OURS: std::sync::OnceLock<Option<Block>> = std::sync::OnceLock::new();
+    OURS.get_or_init(|| {
+        let names: Vec<String> = crate::shared::block_names().into_iter().filter(|name| name.starts_with("Local\\")).collect();
+        // Open to programs without administrator permission even where
+        // one with it was first; a program held on a tighter rein may
+        // not say so, and makes it plain.
+        make_block(&names, w!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)S:(ML;;NW;;;ME)")).or_else(|| make_block(&names, w!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)")))
+    })
+    .as_ref()
+}
+
+/// Makes the block, or joins the one there is, under the first of these
+/// names Windows allows, with these rules on who may use it.
+fn make_block(names: &[String], rules: PCWSTR) -> Option<Block> {
     // SAFETY: plain calls into Windows with zero-ended texts; the view
     // is kept for as long as the library is loaded, and is the size the
     // block needs.
     unsafe {
         let mut who = PSECURITY_DESCRIPTOR::default();
-        // System, administrators, Windows' camera service, and whoever
-        // is signed in.
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(w!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;LS)(A;;GA;;;IU)"), SDDL_REVISION_1, &mut who, None).ok()?;
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(rules, SDDL_REVISION_1, &mut who, None).ok()?;
         let rules = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: who.0, bInheritHandle: false.into() };
-        // In a test run inside an ordinary program, the name every
-        // session sees may be refused: one of the session's own then.
-        let names = crate::shared::block_names();
         let handle: Option<HANDLE> = names.iter().find_map(|name| CreateFileMappingW(INVALID_HANDLE_VALUE, Some(&rules), PAGE_READWRITE, 0, BLOCK_BYTES as u32, &HSTRING::from(name.as_str())).ok());
         LocalFree(Some(HLOCAL(who.0)));
         let handle = handle?;
@@ -77,9 +94,37 @@ fn make_block() -> Option<Block> {
     }
 }
 
+/// Windows' own makers of a camera's profiles, looked up when they are
+/// needed: only Windows 11's camera asks for them, and a program that
+/// loads this library on Windows 10 has no use for their library.
+fn sensor_profiles() -> Result<(IMFSensorProfileCollection, impl Fn(&GUID) -> Result<IMFSensorProfile>)> {
+    type MakeAll = unsafe extern "system" fn(*mut *mut core::ffi::c_void) -> HRESULT;
+    type MakeOne = unsafe extern "system" fn(*const GUID, u32, PCWSTR, *mut *mut core::ffi::c_void) -> HRESULT;
+    // SAFETY: Windows' own library from Windows' own folder, by zero-ended
+    // names; the addresses are given the types their header (mfidl.h)
+    // gives them, and what comes back is owned once.
+    unsafe {
+        let library = LoadLibraryExW(w!("mfsensorgroup.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        let find = |name| GetProcAddress(library, name).ok_or(windows::core::Error::from(E_NOTIMPL));
+        let all = std::mem::transmute::<unsafe extern "system" fn() -> isize, MakeAll>(find(s!("MFCreateSensorProfileCollection"))?);
+        let one = std::mem::transmute::<unsafe extern "system" fn() -> isize, MakeOne>(find(s!("MFCreateSensorProfile"))?);
+        let mut made = std::ptr::null_mut();
+        all(&mut made).ok()?;
+        if made.is_null() {
+            return Err(E_POINTER.into());
+        }
+        let profile = move |kind: &GUID| {
+            let mut made = std::ptr::null_mut();
+            one(kind, 0, PCWSTR::null(), &mut made).ok()?;
+            if made.is_null() { Err(E_POINTER.into()) } else { Ok(IMFSensorProfile::from_raw(made)) }
+        };
+        Ok((IMFSensorProfileCollection::from_raw(made), profile))
+    }
+}
+
 /// The size and smoothness the user chose in Breakerbox Hub, from the
 /// small file the Hub leaves; the usual where there is none.
-fn format() -> Format {
+pub(crate) fn format() -> Format {
     let Some(shared) = std::env::var_os("ProgramData") else { return Format::default() };
     let file = std::path::Path::new(&shared).join(Format::FOLDER).join(Format::FILE);
     // A few bytes at most are looked at.
@@ -90,7 +135,7 @@ fn format() -> Format {
 }
 
 /// Where the stream's pictures come from.
-struct Pictures {
+pub(crate) struct Pictures {
     format: Format,
     block: Option<&'static Block>,
     still: Vec<u8>,
@@ -102,8 +147,11 @@ struct Pictures {
 }
 
 impl Pictures {
-    fn new(format: Format) -> Pictures {
-        Pictures { format, block: block(), still: still(format.wide, format.high), newest: Vec::new(), sized: vec![0; nv12_bytes(format.wide, format.high)], last: None, sent: Instant::now() }
+    pub(crate) fn new(format: Format, block: Option<&'static Block>) -> Pictures {
+        // What the block already holds is from before: a program opening
+        // the camera isn't shown the last picture another one had.
+        let last = block.and_then(|block| Some((block.number(), Instant::now().checked_sub(Duration::from_secs(5))?)));
+        Pictures { format, block, still: still(format.wide, format.high), newest: Vec::new(), sized: vec![0; nv12_bytes(format.wide, format.high)], last, sent: Instant::now() }
     }
 
     /// Waits for the time to give the next picture. While the Hub is
@@ -111,7 +159,7 @@ impl Pictures {
     /// once: going by a clock of its own, the camera would now and then
     /// give one twice and drop another, which shows as a stutter.
     /// Otherwise, and if the Hub is late, the clock decides.
-    fn wait(&mut self) {
+    pub(crate) fn wait(&mut self) {
         let every = Duration::from_micros(1_000_000 / u64::from(self.format.per_second.max(1)));
         let live = self.last.filter(|(_, at)| at.elapsed() < Duration::from_millis(200)).map(|(number, _)| number);
         match (live, self.block) {
@@ -137,7 +185,7 @@ impl Pictures {
 
     /// The picture to give now: the Hub's newest, or the still when the
     /// Hub has sent nothing new for a second.
-    fn next(&mut self) -> &[u8] {
+    pub(crate) fn next(&mut self) -> &[u8] {
         let Some(block) = self.block else { return &self.still };
         block.asked();
         if let Some((wide, high, number)) = block.read(&mut self.newest)
@@ -208,7 +256,7 @@ impl Stream {
                 descriptor: Free(descriptor),
                 state: Mutex::new(MF_STREAM_STATE_STOPPED),
                 source: Mutex::new(None),
-                pictures: Mutex::new(Pictures::new(format)),
+                pictures: Mutex::new(Pictures::new(format, block())),
                 format,
             })
         }
@@ -358,11 +406,11 @@ impl Source {
             let attributes = attributes.ok_or(E_POINTER)?;
             // What kinds of use the camera is for, as Windows asks of
             // every camera: ordinary, at up to its thirty a second.
-            let profiles = MFCreateSensorProfileCollection()?;
-            let ordinary = MFCreateSensorProfile(&KSCAMERAPROFILE_Legacy, 0, PCWSTR::null())?;
+            let (profiles, profile) = sensor_profiles()?;
+            let ordinary = profile(&KSCAMERAPROFILE_Legacy)?;
             ordinary.AddProfileFilter(0, w!("((RES==;FRT<=30,1;SUT==))"))?;
             profiles.AddProfile(&ordinary)?;
-            let fast = MFCreateSensorProfile(&KSCAMERAPROFILE_HighFrameRate, 0, PCWSTR::null())?;
+            let fast = profile(&KSCAMERAPROFILE_HighFrameRate)?;
             fast.AddProfileFilter(0, w!("((RES==;FRT>=60,1;SUT==))"))?;
             profiles.AddProfile(&fast)?;
             attributes.SetUnknown(&MF_DEVICEMFT_SENSORPROFILE_COLLECTION, &profiles)?;
@@ -629,7 +677,10 @@ impl IMFAttributes_Impl for Activate_Impl {
 }
 
 #[implement(IClassFactory)]
-struct Factory;
+struct Factory {
+    /// Windows 10's kind of camera, rather than Windows 11's.
+    show: bool,
+}
 
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(&self, outer: Ref<IUnknown>, kind: *const GUID, object: *mut *mut core::ffi::c_void) -> Result<()> {
@@ -639,9 +690,9 @@ impl IClassFactory_Impl for Factory_Impl {
         if outer.is_some() {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
-        let activate: IUnknown = ComObject::new(Activate::new()?).to_interface();
+        let made: IUnknown = if self.show { crate::show::make() } else { ComObject::new(Activate::new()?).to_interface() };
         // SAFETY: the caller's own place for an answer, checked above.
-        unsafe { activate.query(kind, object).ok() }
+        unsafe { made.query(kind, object).ok() }
     }
     fn LockServer(&self, _: BOOL) -> Result<()> {
         Ok(())
@@ -661,11 +712,12 @@ pub unsafe extern "system" fn DllGetClassObject(class: *const GUID, kind: *const
     // SAFETY: checked above; the answer goes where the caller said.
     unsafe {
         *object = std::ptr::null_mut();
-        if *class != GUID::from_u128(CLASS_ID) {
+        let show = *class == GUID::from_u128(crate::show::SHOW_ID);
+        if !show && *class != GUID::from_u128(CLASS_ID) {
             return CLASS_E_CLASSNOTAVAILABLE;
         }
         let made = std::panic::catch_unwind(|| {
-            let factory: IUnknown = ComObject::new(Factory).to_interface();
+            let factory: IUnknown = ComObject::new(Factory { show }).to_interface();
             factory.query(kind, object)
         });
         made.unwrap_or(E_NOTIMPL)

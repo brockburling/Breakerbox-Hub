@@ -482,6 +482,9 @@ pub struct FanInfo {
     /// The preset it has, if any.
     #[serde(default)]
     pub preset: Option<u32>,
+    /// What is in the way of running it, if anything is.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -667,7 +670,7 @@ mod tests {
     fn cooling_survives_the_trip() {
         let reply = Reply::Cooling(Cooling {
             state: CoolingState::HeldBy("iCUE's service".into()),
-            fans: vec![FanInfo { channel: 2, pump: false, serial: "FAN-A".into(), name: Some("Front top".into()), rpm: Some(860), celsius: Some(24.5), percent: Some(40), rules: vec![FanRule { follows: Follows::Coolant, points: vec![(25.0, 30), (40.0, 100)], steps: false }], preset: Some(3) }],
+            fans: vec![FanInfo { channel: 2, pump: false, serial: "FAN-A".into(), name: Some("Front top".into()), rpm: Some(860), celsius: Some(24.5), percent: Some(40), rules: vec![FanRule { follows: Follows::Coolant, points: vec![(25.0, 30), (40.0, 100)], steps: false }], preset: Some(3), note: None }],
             coolant: Some(31.5),
             showing: Some("FAN-A".into()),
             spinning: Some("FAN-B".into()),

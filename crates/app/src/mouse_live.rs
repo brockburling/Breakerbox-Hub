@@ -26,24 +26,23 @@ pub fn pressed() -> u16 {
 /// What a button does by itself once the mouse no longer follows its
 /// own memory. Seen on the G502 X (2026-12-26): the first five click;
 /// the wheel's two tilts are taken to scroll.
-fn by_itself(button: usize) -> Option<Job> {
+/// (Which buttons the tilts are goes by the `mouse`, by name.)
+fn by_itself(mouse: &str, button: usize) -> Option<Job> {
     match button {
         0..=4 => Some(Job::Click(1 << button)),
-        5..=8 if button == 6 => Some(Job::Mouse(1)),
-        5..=8 if button == 7 => Some(Job::Mouse(2)),
-        _ => None,
+        _ => breakerbox_mouse::buttons::tilts(mouse, button).map(|right| Job::Mouse(if right { 2 } else { 1 })),
     }
 }
 
 /// Whether Breakerbox does this button's job, rather than the mouse.
-fn ours(button: usize, job: Job) -> bool {
-    by_itself(button) != Some(job)
+fn ours(mouse: &str, button: usize, job: Job) -> bool {
+    by_itself(mouse, button) != Some(job)
 }
 
 /// Which button each is to act as: itself, or none where Breakerbox does its job in place of what it would do.
-pub fn acts_as(jobs: &[Job]) -> [u8; 16] {
+pub fn acts_as(mouse: &str, jobs: &[Job]) -> [u8; 16] {
     std::array::from_fn(|button| match jobs.get(button) {
-        Some(job) if by_itself(button).is_some() && ours(button, *job) => 0,
+        Some(job) if by_itself(mouse, button).is_some() && ours(mouse, button, *job) => 0,
         Some(_) => button as u8 + 1,
         None => 0,
     })
@@ -104,6 +103,7 @@ pub fn acts(job: Job, down: bool) -> Vec<Act> {
 pub struct Hands {
     down: [Option<Job>; 16],
     held: u16,
+    mouse: String,
 }
 
 impl Hands {
@@ -116,7 +116,7 @@ impl Hands {
             if was && !is && let Some(job) = self.down[button].take() {
                 all.extend(acts(job, false));
             }
-            if is && !was && let Some(job) = jobs.get(button).copied().filter(|job| ours(button, *job)) {
+            if is && !was && let Some(job) = jobs.get(button).copied().filter(|job| ours(&self.mouse, button, *job)) {
                 self.down[button] = Some(job);
                 all.extend(acts(job, true));
             }
@@ -151,14 +151,15 @@ pub struct Live {
 
 impl Live {
     /// `to_mouse` is told of jobs that are the mouse's own (speed, profile).
-    pub fn start(product: u16, index: u8, place: u8, jobs: Vec<Job>, to_mouse: impl Fn(u8, bool) + Send + 'static) -> Option<Live> {
+    pub fn start((product, index, place): (u16, u8, u8), mouse: &str, jobs: Vec<Job>, to_mouse: impl Fn(u8, bool) + Send + 'static) -> Option<Live> {
         let mut wire = crate::mat::long_of(product)?;
         let (jobs, stop) = (Arc::new(Mutex::new(jobs)), Arc::new(AtomicBool::new(false)));
         let (theirs, over) = (jobs.clone(), stop.clone());
+        let mouse = mouse.to_string();
         let thread = std::thread::Builder::new()
             .name("mouse buttons".into())
             .spawn(move || {
-                let mut hands = Hands::default();
+                let mut hands = Hands { mouse, ..Hands::default() };
                 let act = |acts: Vec<Act>| {
                     for one in acts {
                         match one {
@@ -254,9 +255,19 @@ mod tests {
 
     #[test]
     fn only_buttons_with_another_job_lose_what_they_do_by_themselves() {
-        assert_eq!(acts_as(&jobs()), [1, 2, 3, 0, 0, 6, 7, 8, 9, 10, 11, 0, 0, 0, 0, 0]);
+        assert_eq!(acts_as("G502 X LIGHTSPEED", &jobs()), [1, 2, 3, 0, 0, 6, 7, 8, 9, 10, 11, 0, 0, 0, 0, 0]);
         // Everything as it is by itself: nothing is silenced.
-        assert_eq!(acts_as(&[1, 2, 4, 8, 16].map(Job::Click)), [1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(acts_as("G502 X LIGHTSPEED", &[1, 2, 4, 8, 16].map(Job::Click)), [1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn an_older_g502s_tilts_are_left_to_it_where_they_are_on_that_mouse() {
+        let mut jobs = vec![Job::Nothing; 11];
+        (jobs[9], jobs[10]) = (Job::Mouse(2), Job::Mouse(1));
+        let mut hero = Hands { mouse: "G502 HERO Gaming Mouse".into(), ..Hands::default() };
+        assert_eq!(hero.now(0x600, &jobs), [], "both tilts scroll by themselves");
+        assert_eq!(acts_as("G502 HERO Gaming Mouse", &jobs)[5..11], [6, 7, 8, 9, 10, 11]);
+        assert_eq!(acts_as("G502 HERO Gaming Mouse", &[Job::Nothing; 11])[8..11], [9, 0, 0], "a tilt given another job is kept quiet");
     }
 
     #[test]

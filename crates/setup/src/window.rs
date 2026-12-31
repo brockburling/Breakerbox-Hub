@@ -206,7 +206,7 @@ impl SetupWindow {
                     ui.selectable_value(&mut self.desktop, true, "On");
                 });
                 ui.end_row();
-                for (what, driver) in [("Microphone effects and sound channels", &mut self.usbip), ("Processor temperature and memory lights", &mut self.pawnio)] {
+                for (what, driver) in [("Microphone effects and sound channels", &mut self.usbip), ("Processor temperature, memory lights and motherboard fans", &mut self.pawnio)] {
                     if let Some(driver) = driver {
                         ui.label(what);
                         ui.horizontal(|ui| {
@@ -230,7 +230,7 @@ impl SetupWindow {
         }
         if self.pawnio == Some(true) {
             ui.add_space(8.0);
-            ui.label(RichText::new("Processor temperature and memory lights install PawnIO, a small signed driver. FACEIT's anti-cheat won't start while PawnIO is installed.").color(l.dim));
+            ui.label(RichText::new("Processor temperature, memory lights and motherboard fans use PawnIO, a small signed driver. FACEIT's anti-cheat won't start while PawnIO is installed.").color(l.dim));
         }
         ui.add_space(12.0);
         if !self.problem.is_empty() {

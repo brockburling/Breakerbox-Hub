@@ -73,13 +73,14 @@ impl<B: Smbus, F: FnMut() -> Result<B, String>> Keeper<B, F> {
     }
 }
 
-/// The running anti-cheat program, if any: the driver is left alone
-/// while one runs. `running` is the names of the programs running now.
-/// Riot Vanguard (vgc, vgtray) is not among them: it runs from the
-/// moment Windows starts, and the user said on 2026-12-25 that the
-/// memory's lights may run beside it.
+/// The running anti-cheat program the driver is left alone for, if any.
+/// `running` is the names of the programs running now. FACEIT's is the
+/// one known to refuse PawnIO. Easy Anti-Cheat, BattlEye and Riot
+/// Vanguard aren't among them: OpenRGB and Fan Control use the same
+/// driver beside them, with no block or ban found reported, and the user
+/// asked for the same (2026-12-30).
 pub fn anti_cheat(running: &[String]) -> Option<String> {
-    const WATCHERS: [&str; 5] = ["easyanticheat", "beservice", "faceit", "bedaisy", "eac_"];
+    const WATCHERS: [&str; 1] = ["faceit"];
     running.iter().find(|name| WATCHERS.iter().any(|watcher| name.to_lowercase().contains(watcher))).cloned()
 }
 
@@ -157,9 +158,9 @@ mod tests {
     #[test]
     fn anti_cheat_programs_are_known_by_name() {
         let running = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
-        assert_eq!(anti_cheat(&running(&["explorer.exe", "vgc.exe", "vgtray.exe"])), None, "Vanguard is always there: the user allowed the lights beside it");
-        assert_eq!(anti_cheat(&running(&["explorer.exe", "BEService.exe"])), Some("BEService.exe".into()));
-        assert_eq!(anti_cheat(&running(&["EasyAntiCheat_EOS.exe"])), Some("EasyAntiCheat_EOS.exe".into()));
+        assert_eq!(anti_cheat(&running(&["explorer.exe", "vgc.exe", "vgtray.exe"])), None);
+        assert_eq!(anti_cheat(&running(&["explorer.exe", "BEService.exe", "EasyAntiCheat_EOS.exe"])), None);
+        assert_eq!(anti_cheat(&running(&["FACEITService.exe"])), Some("FACEITService.exe".into()));
         assert_eq!(anti_cheat(&running(&["explorer.exe", "Breakerbox.exe"])), None);
     }
 }

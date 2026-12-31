@@ -61,7 +61,9 @@ pub struct Found {
 /// that one is sure to know every light it has.
 pub fn look(skip: impl Fn(u16, u16) -> bool) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
-    for listed in breakerbox_hid::list() {
+    let all = breakerbox_hid::list();
+    let names: Vec<(u16, u16, String)> = all.iter().map(|listed| (listed.vid, listed.pid, listed.name.clone())).collect();
+    for listed in all {
         let Some(family) = family_of(&listed).filter(|_| !skip(listed.vid, listed.pid)) else { continue };
         let rank = |family: Family| match family {
             Family::Razer | Family::Maker(..) | Family::Nzxt | Family::Bar(_) => 0,
@@ -69,7 +71,7 @@ pub fn look(skip: impl Fn(u16, u16) -> bool) -> Vec<Found> {
             Family::Via => 2,
             Family::Logitech => 3,
         };
-        let one = Found { path: listed.path, vid: listed.vid, pid: listed.pid, name: listed.name, family };
+        let one = Found { path: listed.path, vid: listed.vid, pid: listed.pid, name: own_name(&names, listed.vid, listed.pid, listed.name), family };
         match found.iter_mut().find(|has| (has.vid, has.pid) == (one.vid, one.pid)) {
             Some(has) if rank(one.family) < rank(has.family) => *has = one,
             Some(_) => {}
@@ -77,6 +79,18 @@ pub fn look(skip: impl Fn(u16, u16) -> bool) -> Vec<Found> {
         }
     }
     found
+}
+
+/// A device's own name. A maker's program can stand a made-up device in
+/// front of the real one (Logitech's does for Windows' lighting), which
+/// has only its driver's name: the real one's is taken then.
+fn own_name(all: &[(u16, u16, String)], vid: u16, pid: u16, name: String) -> String {
+    let made_up = |name: &str| name.trim().is_empty() || name.contains("VHF");
+    if !made_up(&name) {
+        return name;
+    }
+    let real = all.iter().find(|has| (has.0, has.1) == (vid, pid) && !made_up(&has.2)).map(|has| has.2.clone());
+    real.unwrap_or_else(|| if vid == logitech::VENDOR { "Logitech device".to_string() } else { name })
 }
 
 fn family_of(listed: &Listed) -> Option<Family> {
@@ -240,4 +254,17 @@ pub fn open(found: &Found) -> Result<Box<dyn Lit>, String> {
         Family::Via => Box::new(via::Via::new(name, wire)?),
         Family::Logitech => Box::new(logitech::Logitech::new(name, wire)?),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_made_up_device_goes_by_the_real_ones_name() {
+        let all = [(0x046D, 0xC08B, "HID VHF Driver".to_string()), (0x046D, 0xC08B, "G502 HERO Gaming Mouse".to_string())];
+        assert_eq!(own_name(&all, 0x046D, 0xC08B, all[0].2.clone()), "G502 HERO Gaming Mouse");
+        assert_eq!(own_name(&all, 0x046D, 0xC099, "HID VHF Driver".into()), "Logitech device");
+        assert_eq!(own_name(&all, 0x1B1C, 0x1B7D, "K100".into()), "K100");
+    }
 }

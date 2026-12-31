@@ -1251,8 +1251,8 @@ impl Panel {
         for app in self.light_holders() {
             close_offer(ui, l, &app, &self.closing);
         }
-        // NZXT's lights are gear of their own, not one fan's.
-        let fans: Vec<FanInfo> = self.cooling.fans.iter().filter(|fan| !fan.serial.starts_with(crate::nzxtfans::NZXT)).cloned().collect();
+        // NZXT's lights are gear of their own, not one fan's, and those of a fan on the motherboard are the board's.
+        let fans: Vec<FanInfo> = self.cooling.fans.iter().filter(|fan| ![crate::nzxtfans::NZXT, crate::boardfans::BOARD].iter().any(|start| fan.serial.starts_with(start))).cloned().collect();
         let serials: Vec<String> = fans.iter().filter(|fan| !fan.pump).map(|fan| fan.serial.clone()).collect();
         // Where each fan sits across the case goes with the lights, for
         // effects that move across it.
@@ -2272,7 +2272,9 @@ impl Panel {
                     self.case_speeds = true;
                     // A fan picked here picks its tile, which is brought into view.
                     let before = self.picked.clone();
-                    self.case_view(ui, l, &fans, &lights, Vec2::new(420.0, 340.0));
+                    // (Where a fan on the motherboard sits isn't known.)
+                    let placed: Vec<FanInfo> = fans.iter().filter(|fan| !fan.serial.starts_with(crate::boardfans::BOARD)).cloned().collect();
+                    self.case_view(ui, l, &placed, &lights, Vec2::new(420.0, 340.0));
                     self.picked_moved |= self.picked != before;
                     self.case_speeds = false;
                     self.arranging = arranging;
@@ -2318,7 +2320,8 @@ impl Panel {
                                     self.ask_cooling(Request::CoolingName { serial: fan.serial.clone(), name });
                                 }
                             }
-                            ui.label(RichText::new(format!("{} · port {}", if fan.pump { "Pump" } else { "Fan" }, fan.channel)).color(l.dim));
+                            let board = fan.serial.starts_with(crate::boardfans::BOARD);
+                            ui.label(RichText::new(if board { format!("Motherboard · header {}", fan.channel) } else { format!("{} · port {}", if fan.pump { "Pump" } else { "Fan" }, fan.channel) }).color(l.dim));
                             // NZXT's lights are gear of their own, not one fan's.
                             let nzxt = fan.serial.starts_with(crate::nzxtfans::NZXT);
                             let speed = fan.rpm.map_or("No reading".to_string(), |rpm| format!("{rpm} RPM"));
@@ -2345,9 +2348,10 @@ impl Panel {
                             });
                             // Its preset: chosen here, made and changed below.
                             let mut chosen = fan.preset;
-                            let name = presets.iter().find(|preset| Some(preset.id) == chosen).map_or("Steady speed", |preset| preset.name.as_str());
+                            let none = if board { "The motherboard decides" } else { "Steady speed" };
+                            let name = presets.iter().find(|preset| Some(preset.id) == chosen).map_or(none, |preset| preset.name.as_str());
                             egui::ComboBox::from_id_salt(("preset", &fan.serial)).selected_text(name).width(width - 36.0).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut chosen, None, "Steady speed");
+                                ui.selectable_value(&mut chosen, None, none);
                                 for preset in &presets {
                                     ui.selectable_value(&mut chosen, Some(preset.id), &preset.name);
                                 }
@@ -2355,13 +2359,16 @@ impl Panel {
                             if chosen != fan.preset {
                                 self.ask_cooling(Request::CoolingAssign { serial: fan.serial.clone(), preset: chosen });
                             }
-                            let says = if fan.rules.is_empty() { format!("Steady at {} %", if fan.pump { 70 } else { 40 }) } else { goes_by(&fan.rules) };
+                            let says = if !fan.rules.is_empty() { goes_by(&fan.rules) } else if board { "The motherboard controls this fan.".to_string() } else { format!("Steady at {} %", if fan.pump { 70 } else { 40 }) };
                             ui.label(RichText::new(says).color(l.dim));
+                            if let Some(note) = &fan.note {
+                                ui.label(RichText::new(note).color(l.second));
+                            }
                             ui.add_space(4.0);
                             // Which one is this: by its lights, or by ear.
                             ui.horizontal(|ui| {
                                 let lit = showing.as_deref() == Some(fan.serial.as_str());
-                                if !nzxt {
+                                if !nzxt && !board {
                                     let by_light = ui.add_enabled(in_charge, egui::Button::new(if lit { "Stop" } else { "Flash lights" }));
                                     if by_light.on_hover_text("Lights only the pump, so you can see where the pump is.").clicked() {
                                         self.ask_cooling(Request::CoolingShow { serial: (!lit).then(|| fan.serial.clone()) });
@@ -2401,6 +2408,11 @@ impl Panel {
             ui.spacing_mut().item_spacing = Vec2::splat(gap);
             if !beside {
                 self.card_fans_tile(ui, l);
+            }
+            // Without PawnIO the motherboard can't be asked about its fans.
+            #[cfg(windows)]
+            if self.shots.is_none() && !cfg!(test) && !breakerbox_install::pawnio_is_there() {
+                ui.label(RichText::new("To see and control fans plugged into your motherboard, run Breakerbox Setup again and tick PawnIO.").color(l.dim));
             }
             // Presets: the list beside the editor, or above it when the
             // window is narrow.
@@ -3344,8 +3356,7 @@ impl Panel {
     /// mouse" writes them into the mouse's own memory.
     /// One button's setting beside the mouse's picture: its name, and a
     /// chooser for what it does.
-    fn mouse_button_choice(&mut self, ui: &mut egui::Ui, l: &Look, button: usize, stored: breakerbox_mouse::buttons::Job, offered: &[breakerbox_mouse::buttons::Job], open: bool) -> bool {
-        let name = breakerbox_mouse::buttons::G502_X[button];
+    fn mouse_button_choice(&mut self, ui: &mut egui::Ui, l: &Look, (button, name): (usize, &str), stored: breakerbox_mouse::buttons::Job, offered: &[breakerbox_mouse::buttons::Job], open: bool) -> bool {
         let job = self.mouse_jobs.get(&button).copied().unwrap_or(stored);
         ui.spacing_mut().item_spacing.y = 4.0;
         // Its name opens the list too.
@@ -3392,7 +3403,7 @@ impl Panel {
     }
 
     fn mouse_buttons(&mut self, ui: &mut egui::Ui, l: &Look, now: &crate::mouse::MouseNow, asleep: bool) {
-        use breakerbox_mouse::buttons::{G502_X, Job, choices};
+        use breakerbox_mouse::buttons::{G502_X, Job, choices, names_of};
         if now.buttons.is_empty() {
             return;
         }
@@ -3414,13 +3425,16 @@ impl Panel {
                 } else {
                     0
                 };
-                let named = now.buttons.len() == G502_X.len() && now.name.contains("G502 X");
+                let names = names_of(&now.name, now.buttons.len());
                 let offered = choices();
                 // Where there is room, the mouse itself, with each button
                 // on a line out to its setting: the left side's to the
                 // left, the rest to the right.
-                let picture = named && ui.available_width() >= 716.0;
-                if picture {
+                let pictured = names.filter(|_| ui.available_width() >= 716.0);
+                let picture = pictured.is_some();
+                if let Some(names) = pictured {
+                    // The drawing's places are in the G502 X's order: which button of this mouse is at each.
+                    let button_at = |place: usize| names.iter().position(|name| *name == G502_X[place]).unwrap_or(place);
                     const LEFT: [usize; 6] = [9, 0, 10, 5, 4, 3];
                     const RIGHT: [usize; 5] = [1, 2, 6, 7, 8];
                     // Where each button's line ends on the drawing, as parts of its width and height.
@@ -3476,7 +3490,7 @@ impl Panel {
                         // Lit while the pointer is on its button, its line or its setting, and while its list is open.
                         let listed = egui::Id::new(("mouse setting open", button));
                         let held = ui.data(|data| data.get_temp::<bool>(listed)).unwrap_or(false);
-                        let lit = ui.ctx().animate_bool_with_time(ui.id().with(("mouse spot", button)), held || down & (1 << button) != 0 || over_part[button] || near == Some(button) || ui.rect_contains_pointer(area.expand(4.0)), 0.12);
+                        let lit = ui.ctx().animate_bool_with_time(ui.id().with(("mouse spot", button)), held || down & (1 << button_at(button)) != 0 || over_part[button] || near == Some(button) || ui.rect_contains_pointer(area.expand(4.0)), 0.12);
                         let colour = l.dim.gamma_multiply(0.45).lerp_to_gamma(l.accent, lit);
                         if lit > 0.0 {
                             // The button itself lights up on the drawing.
@@ -3490,14 +3504,14 @@ impl Panel {
                         ui.painter().line_segment([from, spot], egui::Stroke::new(1.0 + lit, colour));
                         ui.painter().circle_filled(spot, 4.0 + 2.0 * lit, colour);
                         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)));
-                        let open = self.mouse_button_choice(&mut inside, l, button, now.buttons[button], &offered, opened[button]);
+                        let open = self.mouse_button_choice(&mut inside, l, (button_at(button), G502_X[button]), now.buttons[button_at(button)], &offered, opened[button]);
                         ui.data_mut(|data| data.insert_temp(listed, open));
                     }
                 }
                 for (button, stored) in now.buttons.iter().enumerate().filter(|_| !picture) {
                     let job = self.mouse_jobs.get(&button).copied().unwrap_or(*stored);
                     ui.horizontal(|ui| {
-                        let name = if named { G502_X[button].to_string() } else { format!("Button {}", button + 1) };
+                        let name = names.map_or_else(|| format!("Button {}", button + 1), |names| names[button].to_string());
                         ui.label(name);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let mut picked = None;
@@ -3615,7 +3629,7 @@ impl Panel {
         // With room for both, the buttons sit to the right of the
         // settings and take the rest of the window; without, under them.
         // A mouse with a picture needs more room for it: under that, its buttons go below with the picture.
-        let pictured = now.buttons.len() == breakerbox_mouse::buttons::G502_X.len() && now.name.contains("G502 X");
+        let pictured = breakerbox_mouse::buttons::names_of(&now.name, now.buttons.len()).is_some();
         let beside = !now.buttons.is_empty() && ui.available_width() >= if pictured { 1410.0 } else { 1100.0 };
         // The settings take what they need; narrower where the window is.
         let settings_wide = if ui.available_width() >= 1440.0 { 560.0 } else { 600.0 };
@@ -3848,17 +3862,22 @@ impl Panel {
         });
     }
 
-    /// The camera's picture, and under it what is done to the picture on
-    /// the PC. Gives back the effects where one was just changed.
-    fn camera_picture_part(&self, ui: &mut egui::Ui, l: &Look) -> Option<crate::camera::Effects> {
-        use crate::camera::Look as ColorLook;
-        use breakerbox_camera::effects::BuiltIn;
+    /// The camera's picture, as large as the width allows and no higher than `most`.
+    fn camera_view(&self, ui: &mut egui::Ui, l: &Look, most: f32) {
         match &self.camera_picture {
             Some((_, texture)) => {
                 let size = texture.size_vec2();
-                let wide = ui.available_width().floor();
+                let room = ui.available_width().floor();
+                let wide = room.min(most.max(160.0) * size.x / size.y.max(1.0)).floor();
                 let high = (wide * size.y / size.x.max(1.0)).round();
-                let shown = ui.add(egui::Image::new(texture).fit_to_exact_size(Vec2::new(wide, high)).corner_radius(look::radius(l.control_radius)));
+                // Held back by the height, it stands in the middle.
+                let shown = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(((room - wide) / 2.0).round());
+                        ui.add(egui::Image::new(texture).fit_to_exact_size(Vec2::new(wide, high)).corner_radius(look::radius(l.control_radius)))
+                    })
+                    .inner;
                 if self.camera_grid {
                     let (at, line) = (shown.rect, egui::Stroke::new(1.0_f32, Color32::from_white_alpha(110)));
                     for third in [1.0_f32, 2.0] {
@@ -3874,6 +3893,13 @@ impl Panel {
             }
         }
         ui.label(RichText::new("Other apps may not be able to use this camera while the preview is on.").color(l.dim));
+    }
+
+    /// What is done to the picture on the PC, and Breakerbox Camera. Gives
+    /// back the effects where one was just changed.
+    fn camera_effects_part(&self, ui: &mut egui::Ui, l: &Look) -> Option<crate::camera::Effects> {
+        use crate::camera::Look as ColorLook;
+        use breakerbox_camera::effects::BuiltIn;
         let mut effects = self.camera_effects.clone();
         caption(ui, l, "FOR OTHER APPS");
         ui.horizontal(|ui| {
@@ -3995,7 +4021,7 @@ impl Panel {
             }
             ui.add_space(8.0);
             tick_box(ui, &mut self.camera_grid, "Grid").on_hover_text("Lines for framing. Only you see them.");
-            tick_box(ui, &mut self.camera_side_hidden, "Hide settings").on_hover_text("Hides the settings to make the picture bigger.");
+            tick_box(ui, &mut self.camera_side_hidden, "Hide settings").on_hover_text("Hides the settings and effects to make the picture bigger.");
         });
         match &self.camera_took {
             Some(Ok(file)) => {
@@ -4123,6 +4149,10 @@ impl Panel {
                 // settings and takes the rest of the window.
                 let room = ui.available_width();
                 let beside = showing && room >= 900.0;
+                // With more still, the effects have a column of their own on
+                // the other side, so everything is seen without scrolling.
+                let columns = beside && room >= 1500.0;
+                let page = ui.clip_rect().height();
                 ui.horizontal_top(|ui| {
                 if !(beside && self.camera_side_hidden) {
                 show_tile(ui, l, |ui| {
@@ -4164,7 +4194,8 @@ impl Panel {
                         });
                         if showing && !beside {
                             self.camera_keep(ui, l);
-                            effects_asked = effects_asked.take().or(self.camera_picture_part(ui, l));
+                            self.camera_view(ui, l, page * 0.5);
+                            effects_asked = effects_asked.take().or(self.camera_effects_part(ui, l));
                         } else if let Some(why) = &self.camera_picture_problem {
                             ui.label(RichText::new(format!("No picture: {why}")).color(l.second));
                         }
@@ -4243,12 +4274,28 @@ impl Panel {
                 if beside {
                     show_tile(ui, l, |ui| {
                         ui.vertical(|ui| {
-                            ui.set_width(ui.available_width().floor());
+                            let alone = self.camera_side_hidden;
+                            let effects_beside = if columns && !alone { 400.0 + 38.0 + 14.0 } else { 0.0 };
+                            ui.set_width((ui.available_width() - effects_beside).floor());
                             ui.spacing_mut().item_spacing.y = 10.0;
                             self.camera_keep(ui, l);
-                            effects_asked = effects_asked.take().or(self.camera_picture_part(ui, l));
+                            // Under it there is a line or two, or the effects.
+                            self.camera_view(ui, l, if columns || alone { page - 190.0 } else { page * 0.5 });
+                            if !columns && !alone {
+                                effects_asked = effects_asked.take().or(self.camera_effects_part(ui, l));
+                            }
                         });
                     });
+                    if columns && !self.camera_side_hidden {
+                        show_tile(ui, l, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width().min(400.0).floor());
+                                ui.spacing_mut().item_spacing.y = 10.0;
+                                ui.spacing_mut().slider_width = 110.0;
+                                effects_asked = effects_asked.take().or(self.camera_effects_part(ui, l));
+                            });
+                        });
+                    }
                 }
                 });
                 ui.add_space(14.0);
@@ -4484,7 +4531,7 @@ impl Panel {
         let closable: Vec<String> = self.devices.iter().filter_map(|device| device.held_by.clone()).filter(|app| crate::closing::words_of(app).is_some() && app != breakerbox_devices::ICUE_SERVICE).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let inside = [self.cooling.memory.as_ref().and_then(|memory| match &memory.state { MemoryState::HeldBy(app) => Some(app.as_str()), _ => None }), self.cooling.card.as_ref().and_then(|card| match &card.state { CardState::HeldBy(app) => Some(app.as_str()), _ => None })];
         if let Some(watcher) = inside.iter().flatten().find_map(|app| anti_cheat_title(app)) {
-            held.push(format!("{watcher} (anti-cheat) is running, so the memory's lights are paused. Breakerbox never stops or touches anti-cheat."));
+            held.push(format!("{watcher} (anti-cheat) is running, so the memory's lights stay as they are until {watcher} closes. Breakerbox never stops or touches anti-cheat."));
         }
         for line in &held {
             ui.label(RichText::new(line).color(l.dim));
@@ -4913,6 +4960,7 @@ fn fan_title(fan: &FanInfo) -> String {
     match (&fan.name, fan.pump) {
         (Some(name), _) => name.clone(),
         (None, true) => "Pump".to_string(),
+        (None, false) if fan.serial.starts_with(crate::boardfans::BOARD) => format!("Motherboard fan {}", fan.channel),
         (None, false) => format!("Fan on port {}", fan.channel),
     }
 }
@@ -5122,15 +5170,20 @@ fn sample_cooling() -> Cooling {
         percent: Some(40),
         rules: Vec::new(),
         preset: None,
+        note: None,
     };
     Cooling {
         state: CoolingState::InCharge,
         fans: vec![
-            FanInfo { channel: 1, pump: true, serial: "COOLER".into(), name: None, rpm: Some(2360), celsius: Some(31.2), percent: Some(70), rules: Vec::new(), preset: None },
+            FanInfo { channel: 1, pump: true, serial: "COOLER".into(), name: None, rpm: Some(2360), celsius: Some(31.2), percent: Some(70), rules: Vec::new(), preset: None, note: None },
             FanInfo { rules: vec![FanRule { follows: Follows::Gpu, points: default_points(Follows::Gpu), steps: false }], preset: Some(3), ..fan(2, "FAN-A", Some("Front top"), 860) },
             fan(3, "FAN-B", None, 855),
             fan(13, "FAN-C", Some("Rear"), 870),
-        ],
+        ]
+        .into_iter()
+        // (`BREAKERBOX_SHOTS_BOARD`: with fans on the motherboard, for a picture.)
+        .chain([(1, 1180), (3, 640)].into_iter().filter(|_| std::env::var_os("BREAKERBOX_SHOTS_BOARD").is_some()).map(|(header, rpm)| FanInfo { celsius: None, preset: (header == 3).then_some(3), ..fan(header, &format!("{}1:{header}", crate::boardfans::BOARD), None, rpm) }))
+        .collect(),
         coolant: Some(31.2),
         showing: None,
         spinning: None,
@@ -5173,7 +5226,7 @@ fn inside_cards(cooling: &Cooling) -> Vec<HomeCard> {
     let mut cards = Vec::new();
     let fans = cooling.fans.iter().filter(|fan| !fan.pump).count();
     if fans > 0 {
-        cards.push(HomeCard { kind: Kind::Fan, name: "Fans".into(), line: format!("{fans} connected · iCUE LINK hub"), tag: tag.clone(), held_by: held_by.clone() });
+        cards.push(HomeCard { kind: Kind::Fan, name: "Fans".into(), line: if cooling.fans.iter().any(|fan| fan.serial.starts_with(crate::boardfans::BOARD) || fan.serial.starts_with(crate::nzxtfans::NZXT)) { format!("{fans} connected") } else { format!("{fans} connected · iCUE LINK hub") }, tag: tag.clone(), held_by: held_by.clone() });
     }
     if let Some(pump) = cooling.fans.iter().find(|fan| fan.pump) {
         let line = match pump.rpm {
@@ -5990,7 +6043,7 @@ fn anti_cheat_title(app: &str) -> Option<&'static str> {
 /// Why lights are paused: for anti-cheat, by its own name.
 fn paused_says(app: &str) -> String {
     match anti_cheat_title(app) {
-        Some(watcher) => format!("Paused while {watcher} (anti-cheat) is running."),
+        Some(watcher) => format!("Paused while {watcher} (anti-cheat) is running. The lights stay as they are."),
         None => format!("Paused while {app} is running."),
     }
 }
@@ -6772,8 +6825,24 @@ mod tests {
         assert!(texts.iter().any(|text| text == "paused for Riot Vanguard") && !texts.iter().any(|text| text.contains("vgtray")), "{texts:?}");
         assert!(texts.iter().any(|text| text.contains("Breakerbox never stops or touches anti-cheat")), "{texts:?}");
         assert!(!is_marked(&texts), "{texts:?}");
-        assert_eq!(paused_says("BEService"), "Paused while BattlEye (anti-cheat) is running.");
+        assert_eq!(paused_says("BEService"), "Paused while BattlEye (anti-cheat) is running. The lights stay as they are.");
         assert_eq!(paused_says("iCUE"), "Paused while iCUE is running.");
+    }
+
+    #[test]
+    fn a_fan_on_the_motherboard_has_a_tile_and_is_the_boards_until_it_has_a_preset() {
+        let ctx = egui::Context::default();
+        look::install_fonts(&ctx);
+        let mut panel = panel("board-fan", Section::Cooling);
+        panel.cooling.fans = vec![FanInfo { channel: 3, pump: false, serial: format!("{}1:3", crate::boardfans::BOARD), name: None, rpm: Some(910), celsius: None, percent: Some(45), rules: Vec::new(), preset: None, note: Some("Fan Control is running, so this fan is left to Fan Control.".into()) }];
+        let texts = drawn(&mut panel, &ctx, (1180.0, 1600.0));
+        for wanted in ["Motherboard fan 3", "Motherboard · header 3", "910 RPM", "The motherboard decides", "The motherboard controls this fan.", "Spin up", "Fan Control is running, so this fan is left to Fan Control."] {
+            assert!(texts.iter().any(|text| text == wanted), "no {wanted:?}: {texts:?}");
+        }
+        assert!(!texts.iter().any(|text| text == "Flash lights" || text == "Steady speed"), "{texts:?}");
+        // The Lighting page has nothing to light on it.
+        panel.section = Section::Lighting;
+        assert!(!drawn(&mut panel, &ctx, (1180.0, 1600.0)).iter().any(|text| text.contains("Motherboard fan")));
     }
 
     #[test]
@@ -7810,6 +7879,26 @@ mod tests {
         let texts = drawn(&mut panel, &ctx, (1180.0, 1500.0));
         assert_eq!(panel.camera_preview.as_deref(), Some("sample"));
         assert!(texts.iter().any(|text| text == "EFFECTS"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_wide_window_shows_the_camera_and_its_effects_without_scrolling() {
+        let ctx = egui::Context::default();
+        look::install_fonts(&ctx);
+        let mut panel = panel("camera-wide", Section::Camera);
+        panel.show_camera(Some("sample".into()));
+        for size in [(1600.0, 900.0), (2150.0, 1120.0), (3440.0, 1300.0)] {
+            drawn(&mut panel, &ctx, size);
+            // Everything drawn is inside the window: the note under the picture and the last of the effects.
+            let texts = drawn(&mut panel, &ctx, size);
+            for wanted in ["Other apps may not be able to use this camera while the preview is on.", "LOOK", "Add your own…"] {
+                assert!(texts.iter().any(|text| text == wanted), "no {wanted:?} at {size:?}: {texts:?}");
+            }
+        }
+        // Hidden, the picture is by itself.
+        panel.camera_side_hidden = true;
+        let texts = drawn(&mut panel, &ctx, (2150.0, 1120.0));
+        assert!(!texts.iter().any(|text| text == "LOOK" || text == "Reset to defaults"), "{texts:?}");
     }
 
     #[test]

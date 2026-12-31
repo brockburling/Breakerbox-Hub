@@ -176,16 +176,24 @@ pub enum Kind {
     /// A liquid cooler or a pump: what it reports as its speed is the
     /// pump's.
     Cooler,
+    /// Something with no speed of its own to set: a cooler's screen, a
+    /// water block, a power supply. It may have lights.
+    Part,
     /// Something this code doesn't know, by the hub's number for it.
     Other(u8),
 }
 
 impl Kind {
-    fn of(number: u8) -> Kind {
-        match number {
-            0x01 | 0x0F | 0x13 => Kind::Fan,
-            0x07 | 0x0C | 0x0E => Kind::Cooler,
-            other => Kind::Other(other),
+    /// By the lists of the open projects OpenRGB and OpenLinkHub (read 2026-12-30).
+    fn of(number: u8, model: u8) -> Kind {
+        match (number, model) {
+            // QX, LX, RX RGB MAX, RX MAX, RX RGB, RX, the XG3's and the VRM's own.
+            (0x01..=0x04 | 0x0F | 0x13 | 0x0A | 0x10, _) | (0x1A, 0) => Kind::Fan,
+            // H-series and TITAN coolers, XD5 and XD6 pumps.
+            (0x07 | 0x11 | 0x0C | 0x19, _) | (0x1A, 1) => Kind::Cooler,
+            // Lit cases, coolers' screens, power supplies, water blocks, the XD5's screen.
+            (0x05 | 0x06 | 0x0B | 0x09 | 0x0D | 0x0E, _) | (0x1A, 8) => Kind::Part,
+            (other, _) => Kind::Other(other),
         }
     }
 }
@@ -207,13 +215,17 @@ impl Attached {
     /// How many lights it has, each set with three bytes of colour. A
     /// kind this code doesn't know is taken to have none.
     pub fn lights(&self) -> usize {
-        match self.number {
-            0x01 => 34,
-            0x0F => 8,
-            0x07 => 20,
-            0x0C | 0x0E => 22,
-            0x09 => 24,
-            0x0D => 16,
+        match (self.number, self.model) {
+            (0x01, _) => 34,
+            (0x02, _) => 18,
+            (0x03 | 0x0F, _) | (0x1A, 0) => 8,
+            (0x07 | 0x11, _) | (0x1A, 1) => 20,
+            // The XD5's screen (0x0E) is the pump listed once more: its lights are the pump's.
+            (0x0C | 0x19 | 0x0A, _) | (0x05, 1) => 22,
+            (0x06 | 0x09, _) => 24,
+            (0x0D, _) => 16,
+            (0x05, 2) => 160,
+            (0x1A, 8) => 32,
             _ => 0,
         }
     }
@@ -237,7 +249,7 @@ pub fn parse_attached(answer: &[u8]) -> Result<Vec<Attached>, FrameError> {
         at += length;
         found.push(Attached {
             channel: channel as u8,
-            kind: Kind::of(head[2]),
+            kind: Kind::of(head[2], head[3]),
             number: head[2],
             model: head[3],
             serial: String::from_utf8_lossy(serial).trim_end_matches('\0').to_string(),
@@ -369,7 +381,7 @@ mod tests {
         body.extend(place(0x09, 1, "BLOCK"));
         let found = parse_attached(&answer(DEVICES, &body)).unwrap();
         let kinds: Vec<Kind> = found.iter().map(|attached| attached.kind).collect();
-        assert_eq!(kinds, [Kind::Fan, Kind::Cooler, Kind::Fan, Kind::Other(0x09)]);
+        assert_eq!(kinds, [Kind::Fan, Kind::Cooler, Kind::Fan, Kind::Part]);
         assert_eq!(found[3].model, 1);
     }
 
@@ -383,6 +395,13 @@ mod tests {
         let found = parse_attached(&answer(DEVICES, &body)).unwrap();
         let lights: Vec<usize> = found.iter().map(Attached::lights).collect();
         assert_eq!(lights, [34, 20, 0, 0], "a QX fan, the cooler, a fan with no lights, something unknown");
+    }
+
+    #[test]
+    fn a_coolers_screen_is_no_pump_and_its_lights_are_counted() {
+        let body: Vec<u8> = [vec![3], place(0x07, 5, "COOLER"), place(0x06, 0, "SCREEN"), place(0x11, 2, "TITAN")].concat();
+        let found = parse_attached(&answer(DEVICES, &body)).unwrap();
+        assert_eq!(found.iter().map(|thing| (thing.kind, thing.lights())).collect::<Vec<_>>(), [(Kind::Cooler, 20), (Kind::Part, 24), (Kind::Cooler, 20)]);
     }
 
     #[test]

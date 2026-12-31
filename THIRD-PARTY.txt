@@ -4,7 +4,7 @@ Breakerbox Hub's own code is under the MIT license (see LICENSE). These parts ar
 
 Carried unchanged
 - PawnIO by namazso, a signed driver for memory lighting and processor temperature: GPL-2.0 or later. Setup offers it as an option. Its license and where its source is are in third_party/pawnio.
-- PawnIO's SmbusPIIX4, IntelMSR and AMDFamily17 modules: LGPL-2.1. Their license is in third_party/pawnio/modules, and their source is at https://github.com/namazso/PawnIO.Modules
+- PawnIO's SmbusPIIX4, IntelMSR, AMDFamily17 and LpcIO modules: LGPL-2.1. Their license is in third_party/pawnio/modules, and their source is at https://github.com/namazso/PawnIO.Modules
 - usbip-win2 by Vadym Hrynchyshyn, a driver for the microphone and sound channels: BSD-2-Clause. Setup offers it as an option. Its license and where it comes from are in third_party/usbip.
 
 Voice cleanup
