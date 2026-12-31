@@ -79,9 +79,11 @@ const GET: u8 = 0x87;
 /// The effect that holds one color.
 const STEADY: u8 = 1;
 const BRIGHTEST: u8 = 4;
-/// "This one color", and "every color": two boards have them the other way around.
+/// "This one color". The keyboards sold as Akko and MonsGeek have it the
+/// other way around from every other brand: there, 7 is a rainbow. So it is
+/// in the maker's own app (read 2026-12-30), and on a real Akko.
 const ONE_COLOR: u8 = 7;
-const ONE_COLOR_5075B: u8 = 8;
+const ONE_COLOR_AKKO: u8 = 8;
 /// The rest after a color, while the keyboard puts it in its memory.
 const REST: Duration = Duration::from_millis(1600);
 /// The rest between asking it something and the first color.
@@ -125,14 +127,15 @@ fn look_of(wire: &mut dyn Wire) -> Result<[u8; 7], String> {
 
 impl Board {
     /// Asks how it is lit. Nothing is changed.
-    pub fn new(name: String, vid: u16, pid: u16, mut wire: Box<dyn Wire>) -> Result<Board, String> {
+    pub fn new(name: String, maker: &str, mut wire: Box<dyn Wire>) -> Result<Board, String> {
         let was = look_of(wire.as_mut())?;
         // The effects and the brightness it can have: anything else isn't one of these.
         if was[0] > 0x20 || was[2] > BRIGHTEST {
             return Err("the keyboard's answer isn't one Breakerbox knows".into());
         }
-        let swapped = (vid, pid) == (RONGYUAN, 0x4015) && name.to_lowercase().contains("akko");
-        Ok(Board { wire, name, one_color: if swapped { ONE_COLOR_5075B } else { ONE_COLOR }, was, now: was, ready: Instant::now() + FIRST })
+        let brand = format!("{name} {maker}").to_lowercase();
+        let swapped = brand.contains("akko") || brand.contains("monsgeek");
+        Ok(Board { wire, name, one_color: if swapped { ONE_COLOR_AKKO } else { ONE_COLOR }, was, now: was, ready: Instant::now() + FIRST })
     }
 
     fn put(&mut self, look: [u8; 7]) -> Result<(), String> {
@@ -200,7 +203,7 @@ mod tests {
     #[test]
     fn a_keyboard_is_lit_only_when_the_color_changes_and_gets_its_own_look_back() {
         let (wire, bench) = rongyuan_keyboard();
-        let mut board = Board::new("Akko Keyboard".into(), RONGYUAN, 0x5002, wire).unwrap();
+        let mut board = Board::new("Gaming Keyboard".into(), "ROYUAN", wire).unwrap();
         assert_eq!(bench.features().len(), 1, "only asked");
         assert!(!board.moves());
         board.show(&[[200, 0, 10]]).unwrap();
@@ -211,11 +214,13 @@ mod tests {
         assert_eq!(bench.features()[2][1..9], [7, 1, 3, 0, 7, 0, 0, 0]);
         board.let_go();
         assert_eq!(bench.features()[3][1..9], [7, 4, 3, 2, 8, 9, 8, 7]);
-        // The one with the choices the other way around.
-        let (wire, bench) = rongyuan_keyboard();
-        Board::new("Akko 5075B Plus".into(), RONGYUAN, 0x4015, wire).unwrap().show(&[[1, 2, 3]]).unwrap();
-        assert_eq!(bench.features()[1][5], 8);
-        assert!(Board::new("Silent".into(), RONGYUAN, 0x5002, crate::pretend::bench().0).is_err());
+        // The brands with the choices the other way around.
+        for (name, maker) in [("AKKO Multi-modes Keyboard-B", "ROYUAN"), ("Keyboard", "MonsGeek")] {
+            let (wire, bench) = rongyuan_keyboard();
+            Board::new(name.into(), maker, wire).unwrap().show(&[[1, 2, 3]]).unwrap();
+            assert_eq!(bench.features()[1][5], 8);
+        }
+        assert!(Board::new("Silent".into(), "", crate::pretend::bench().0).is_err());
     }
 
     #[test]

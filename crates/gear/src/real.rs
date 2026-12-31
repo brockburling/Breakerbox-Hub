@@ -55,6 +55,7 @@ pub struct Found {
     pub vid: u16,
     pub pid: u16,
     name: String,
+    maker: String,
     family: Family,
     /// The second way in, for a device that needs two.
     second: Option<String>,
@@ -80,7 +81,7 @@ pub fn look(skip: impl Fn(u16, u16) -> bool) -> Vec<Found> {
             Family::Logitech => 3,
         };
         let second = seconds.iter().find(|has| (has.0, has.1) == (listed.vid, listed.pid)).map(|has| has.2.clone());
-        let one = Found { path: listed.path, vid: listed.vid, pid: listed.pid, name: own_name(&names, listed.vid, listed.pid, listed.name), family, second };
+        let one = Found { path: listed.path, vid: listed.vid, pid: listed.pid, name: own_name(&names, listed.vid, listed.pid, listed.name), maker: listed.maker, family, second };
         match found.iter_mut().find(|has| (has.vid, has.pid) == (one.vid, one.pid)) {
             Some(has) if rank(one.family) < rank(has.family) => *has = one,
             Some(_) => {}
@@ -277,7 +278,7 @@ pub fn open(found: &Found) -> Result<Box<dyn Lit>, String> {
         Family::Nzxt => Box::new(nzxt::Lights::new(found.pid, wire)?),
         Family::Lamps(reports) => Box::new(lamps::Lamps::new(name, reports, wire)?),
         Family::Via => Box::new(via::Via::new(name, wire)?),
-        Family::RongYuan(_) => Box::new(rongyuan::Board::new(name, found.vid, found.pid, wire)?),
+        Family::RongYuan(_) => Box::new(rongyuan::Board::new(name, &found.maker, wire)?),
         Family::Logitech => Box::new(logitech::Logitech::new(name, found.pid, wire)?),
     })
 }

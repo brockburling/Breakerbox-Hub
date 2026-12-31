@@ -271,7 +271,7 @@ pub fn one_of_each() -> Vec<(String, Box<dyn crate::Lit>)> {
     if let Ok(via) = crate::via::Via::new("Keychron Q1".into(), via_keyboard(0x000C).0) {
         all.push(("via".into(), Box::new(via)));
     }
-    if let Ok(board) = crate::rongyuan::Board::new("Akko 5075B Plus".into(), 0x3151, 0x4015, rongyuan_keyboard().0) {
+    if let Ok(board) = crate::rongyuan::Board::new("Akko 5075B Plus".into(), "", rongyuan_keyboard().0) {
         all.push(("rongyuan".into(), Box::new(board)));
     }
     debug_assert!(all.iter().any(|(_, lit)| lit.kind() == Kind::Keyboard));

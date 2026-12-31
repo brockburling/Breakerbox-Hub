@@ -1,5 +1,13 @@
 Breakerbox Hub changes
 
+1.4.2 (2026-12-30)
+
+- Apps playing sound through a Breakerbox channel are moved to your usual output before Breakerbox closes or updates. Until now their output was simply pulled away, which could crash some apps, such as Jellyfin.
+
+1.4.1 (2026-12-30)
+
+- Fixed: Akko and MonsGeek keyboards showed a rainbow instead of the color you picked.
+
 1.4.0 (2026-12-30)
 
 - Lights on over 200 more devices. None of them has been tried on a real one yet.

@@ -1630,6 +1630,24 @@ mod real {
         give_mics_back(&routes.dir, &found, None);
     }
 
+    /// Which of the programs sent to a channel have that channel open.
+    fn on_channels(sent: &[(u32, String)]) -> Vec<u32> {
+        if sent.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<u32> = endpoints()
+            .unwrap_or_default()
+            .iter()
+            .filter(|endpoint| sent.iter().any(|(_, id)| *id == endpoint.id))
+            .flat_map(|endpoint| endpoint.listeners().unwrap_or_default())
+            .map(|(number, _)| number)
+            .filter(|number| sent.iter().any(|(has, _)| has == number))
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// Sends programs to their channels, on a thread of its own (asking
     /// Windows about programs and devices is too slow for the thread
     /// the sound runs on): every two seconds, each program that should
@@ -1879,7 +1897,20 @@ mod real {
         if guarding {
             let_mics_go(routes);
         }
-        // No program is given back at the end: each one's channel stays
+        // A program that is playing is moved to Windows' usual output while
+        // its channel is still there. Some programs don't live through the
+        // output being pulled away under them (Jellyfin's app closed at
+        // every update). Breakerbox sends them back when it is next open.
+        for number in on_channels(&sent) {
+            let _ = breakerbox_audio::set_program_output(number, None);
+        }
+        for _ in 0..15 {
+            if on_channels(&sent).is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // No other program is given back at the end: each one's channel stays
         // in Windows' own sound settings, so it is remembered for next
         // time. While Breakerbox's devices are away, Windows plays those
         // programs on its usual output by itself.
@@ -2083,14 +2114,7 @@ mod real {
     impl Drop for Own {
         /// Detached properly: usbip-win2 would otherwise keep asking for them.
         fn drop(&mut self) {
-            // The thread that sends programs to channels stops first.
-            self.routes.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            if let Some(router) = self.router.take() {
-                let _ = router.join();
-            }
-            // A moment for those programs to move over before their device goes.
-            std::thread::sleep(Duration::from_millis(400));
-            // Windows plays into the real output again.
+            // Windows plays into the real output again: programs are moved there next.
             if self.plays_into_id.is_some() {
                 for (choice, id) in self.usual[0].iter().enumerate().take(2) {
                     if let Some(id) = id {
@@ -2098,6 +2122,13 @@ mod real {
                     }
                 }
             }
+            // The thread that sends programs to channels stops then.
+            self.routes.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(router) = self.router.take() {
+                let _ = router.join();
+            }
+            // A moment for those programs to move over before their device goes.
+            std::thread::sleep(Duration::from_millis(400));
             for device in self.channels.iter().chain(&self.stream).chain(std::iter::once(&self.mic)) {
                 Own::detach(device);
             }
