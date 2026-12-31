@@ -4,7 +4,7 @@
 //! skipped. Shown once (a marker file in the settings folder says it
 //! has been), and again from the About page when asked for.
 
-use super::{Panel, caption, close_offer, device_drawing, empty_picture, primary, show_tile};
+use super::{Panel, Section, caption, close_offer, device_drawing, empty_picture, primary, show_tile};
 use breakerbox_core::{CoolingState, Kind, Request};
 use breakerbox_look::{self as look, Look};
 use eframe::egui::{self, RichText};
@@ -47,7 +47,7 @@ impl Panel {
         if !self.welcome_in_the_way().is_empty() {
             steps.push(Step::InTheWay);
         }
-        if self.cooling.state != CoolingState::NoHub {
+        if self.cooling.state != CoolingState::NoHub && self.has_page(Section::Cooling) {
             steps.push(Step::Cooling);
         }
         steps.extend([Step::Sound, Step::Start, Step::Done]);
@@ -95,8 +95,11 @@ impl Panel {
                     match step {
                         Step::Hello => {
                             heading(ui, "Welcome to Breakerbox");
-                            let mut names: Vec<(&str, Kind)> = self.devices.iter().map(|device| (device.name.as_str(), device.kind)).collect();
-                            names.dedup();
+                            let desk = crate::desk::look();
+                            let theirs = desk.iter().filter(|gear| !self.devices.iter().any(|device| gear.key == format!("gear:{:04x}:{:04x}", device.vid, device.pid)));
+                            let mut names: Vec<(&str, Kind)> = self.devices.iter().map(|device| (device.name.as_str(), device.kind)).chain(theirs.map(|gear| (gear.name.as_str(), super::gear_kind(gear.kind)))).collect();
+                            names.sort_unstable_by_key(|(name, _)| *name);
+            names.dedup();
                             if names.is_empty() {
                                 says(ui, "No supported devices found yet. You can still set up the rest.");
                             } else {
@@ -208,8 +211,10 @@ impl Panel {
                         }
                         Step::Done => {
                             heading(ui, "You're set");
-                            says(ui, "Your lights are already on. Pick colors and effects on the Lighting page, or click any part of the picture there to change just that part.");
-                            says(ui, "Your mouse, keyboard and camera each have their own page.");
+                            if self.has_page(Section::Lighting) {
+                                says(ui, "Your lights are already on. Pick colors and effects on the Lighting page, or click any part of the picture there to change just that part.");
+                            }
+                            says(ui, "Each kind of device Breakerbox finds has its own page at the top.");
                             says(ui, "You can run this setup again from the About page.");
                             over = primary(ui, l, "Finish").clicked();
                         }

@@ -1,5 +1,69 @@
 Breakerbox Hub changes
 
+1.6.3 (2026-12-31)
+
+- Fixed: stopping or starting another maker's lighting service from Home left the card saying "Working…" for good, with its buttons grayed out, until you opened the Lighting page.
+
+1.6.2 (2026-12-31)
+
+- Fixed: the "Battery low" notification could come about once a minute for a Logitech mouse that was nowhere near empty, saying 0 %. Seen with a G502 X on a POWERPLAY mat, which now and then answers 0 % for a moment. A mouse's 0 % is no longer believed, a battery has to read low twice before you are told, and a charger that comes and goes no longer sets the notification off again.
+
+1.6.1 (2026-12-31)
+
+- New: pointer speed, report rate and battery for over 100 Razer mice on the Mouse page, when no Logitech mouse is plugged in. Close Razer Synapse first. Not tried on real ones yet.
+- "Screen colors" now reads the screen through the graphics card, which is far less work, and almost none while the picture stands still.
+- Philips Hue: bridges are now reached the protected way newer bridges ask for. Still only inside your home network.
+- Corsair Commander Core, Core XT and ST: Breakerbox now tells the box what is plugged into each light port, which the lights need to come on.
+- The log notes when Windows sees a microphone go muted or unmuted. Breakerbox never mutes a microphone in Windows; this is to help find out why a microphone with a mute button of its own goes quiet.
+- "Copy PC details" says whether a Razer Tartarus or Orbweaver keeps what its keys do in itself. Only asked, nothing on the keypad is changed. Windows offers no other way to give only a keypad's keys other jobs without a driver in its core.
+- Fixed: a profile set to switch on at a time of day could switch on again after you renamed or removed another profile.
+- Fixed: after the output you listen on was lost, Breakerbox kept trying to open it again and again. It now waits until a sound device is plugged in or removed.
+- A Razer device left waiting for Razer's app is noticed within 3 seconds.
+- Less work for the log while nothing is going on.
+
+1.6.0 (2026-12-31)
+
+- New: sound moves to a second output when the one you listen on is disconnected, and back when it returns. Pick the second output in the list of outputs on the Sound page. It can also take over when a wireless headset Breakerbox knows is switched off.
+- New lighting effect "Screen colors": each light takes the color of the part of your main screen it sits in front of. Also as a layer.
+- New lighting effect "Key presses": lights come on where you press a key and fade. Lights that aren't on a keyboard flash with each press. Also as a layer. Breakerbox only learns where a key sits, never which key.
+- New: a profile can switch on by itself every day at a time you set. Open a profile's Edit window. A time that passed while the PC was off is made up for when Breakerbox starts.
+- New: WLED strips, Govee lights and Philips Hue rooms on your home network can follow your colors. Set them up on the Lighting page. Off until you switch it on, and Breakerbox refuses any address outside a home network. Not tried on real lights yet.
+- New: fan control for Corsair's Commander Pro, Commander Core, Commander Core XT and Commander ST, when there is no iCUE LINK hub. The Core ones are lit by Breakerbox while it runs their fans, and get their own speeds and lights back when it stops. Not tried on real ones yet: watch your temperatures the first time.
+- New: a log. Breakerbox writes down the devices it finds, what goes wrong and what takes too long, in log.txt in its settings folder. "Copy PC details" now includes the latest lines, the PC's graphics card, memory and screens, and other makers' programs that are running. Open the log from the About page. The log stays on your PC.
+- Razer devices: a short pause between color messages, since a busy device can drop one. A device left waiting for Razer's app with that app not running is put back in its own mode.
+- Home and the Close button now say that key bindings and macros set up in a maker's app only work while that app runs.
+
+1.5.0 (2026-12-30)
+
+- The Lighting page shows your devices in the colors they have right now when there is nothing to light inside the PC, instead of an empty case. Click a device to give that device its own color.
+- Home has cards for headsets, controllers and Stream Decks, with their battery where they tell it.
+- Every card on Home for a part Breakerbox can change now leads to the right page. Lit devices open on the Lighting page, already picked.
+- On the Cooling page, the temperatures share a line with "Fan control" and "Warnings", so the fans start higher up. PCs with fans only on the motherboard no longer see an empty case there.
+- Fixed: Home showed the battery of your Logitech mouse on other brands' mice too.
+- New: a Windows notification when a mouse, headset or controller runs low on battery, or a part gets hotter than a warning you set, also while the window is closed. Point at the tray icon to see the batteries. Turn notifications off on the About page.
+- Lights on Corsair's Lighting Node Pro and Core, Commander Pro, LT100 and Spec Omega case, and on Lian Li's Uni Hub SL V2, AL V2 and SL-Infinity. Lian Li's hubs get one steady color. Not tried on real ones yet.
+- Settings and battery for more headsets: SteelSeries Arctis Nova 5, 5X, 3P, 3X, 7P, Nova Pro Wireless and Arctis 7+, Logitech G533 and G535, and HyperX Cloud III S. Battery only: SteelSeries Arctis 9 and GameBuds, and Corsair Void v2, HS80 Max and Virtuoso Max. Not tried on real ones yet.
+- If Breakerbox stops because of an error, it starts again by itself in the tray, so fans, lights and sound come back.
+- Damaged settings are brought back from the newest backup instead of starting over.
+- "Copy PC details" includes the latest problems Breakerbox noted, to help find out what went wrong. Nothing is sent anywhere.
+
+1.4.4 (2026-12-30)
+
+- Fixed: the open window used far more of the processor than it should, most of all behind a game or another app. It now rests there.
+- Less work in the background too: one look at the running apps now serves every part of Breakerbox, sound devices rest when nothing plays, and lights left to another app are no longer checked many times a second.
+- Fixed: on a PC with only other brands' gear (Razer or Akko, say), Home said no supported devices were plugged in. Home and the setup now show that gear.
+- Devices held by Razer Synapse, SteelSeries GG, HyperX NGENUITY or DS4Windows now come with a button to close that app, on Home and on the Lighting page.
+- The Lighting page no longer talks about fan colors, the hub or parts your PC doesn't have.
+- The setup no longer asks about fans on a PC without fans Breakerbox can control, and it scrolls in a small window.
+- The Look page shows opacity, glow, spacing and interface size in percent, and the color picker's plus sits with the other colors.
+- Safer settings: they can no longer be lost if the PC loses power while they are being saved.
+- Safer uninstalling, and a safer start of Android's USB service: Breakerbox only runs programs from folders other apps can't change.
+- Clearer wording in a few places.
+
+1.4.3 (2026-12-30)
+
+- Breakerbox no longer asks every USB device for its name again and again while looking for new gear. Each device is asked once, when it is plugged in. Some devices, such as microphones with their own mute button, may be bothered by constant questions.
+
 1.4.2 (2026-12-30)
 
 - Apps playing sound through a Breakerbox channel are moved to your usual output before Breakerbox closes or updates. Until now their output was simply pulled away, which could crash some apps, such as Jellyfin.

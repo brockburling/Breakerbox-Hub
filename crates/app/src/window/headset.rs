@@ -8,6 +8,16 @@ use breakerbox_gear::headset::{Battery, Set};
 const TEN: [&str; 10] = ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 const READY: [(&str, [i8; 10]); 4] = [("Flat", [0; 10]), ("Bass", [7, 11, 8, 2, -3, -3, -2, -2, -2, -2]), ("Voices", [-10, -7, -2, -7, -5, 8, 12, -7, 0, 0]), ("Smile", [6, 7, 3, -3, -8, -8, -5, 3, 6, 8])];
 
+/// A headset's battery in words, and whether it is low.
+pub(super) fn battery_says(battery: Option<Battery>) -> Option<(String, bool)> {
+    Some(match battery? {
+        Battery::Percent(level) => (format!("Battery {level} %"), level <= 15),
+        Battery::Charging => ("Charging".to_string(), false),
+        Battery::ChargingAt(level) => (format!("Charging · {level} %"), false),
+        Battery::Away => ("Headset is off".to_string(), false),
+    })
+}
+
 impl Panel {
     pub(super) fn headset_page(&mut self, ui: &mut egui::Ui, l: &Look) {
         let Some(now) = look() else { return };
@@ -18,14 +28,7 @@ impl Panel {
                     ui.spacing_mut().item_spacing.y = 12.0;
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&now.name).font(look::heading(l.text_size * 1.2)));
-                        let says = match now.battery {
-                            Some(Battery::Percent(level)) => Some((format!("Battery {level} %"), level <= 15)),
-                            Some(Battery::Charging) => Some(("Charging".to_string(), false)),
-                            Some(Battery::ChargingAt(level)) => Some((format!("Charging · {level} %"), false)),
-                            Some(Battery::Away) => Some(("Headset is off".to_string(), false)),
-                            None => None,
-                        };
-                        if let Some((says, low)) = says {
+                        if let Some((says, low)) = battery_says(now.battery) {
                             ui.label(RichText::new(says).color(if low { l.second } else { l.accent }));
                         }
                     });

@@ -777,8 +777,9 @@ pub(super) fn soundboard(ui: &mut egui::Ui, l: &Look, set: &mut Set, now: &Now) 
                     // The sound drawn out: drag on it to set where it starts and ends.
                     let kept = id.with(("drawn", &clip.path));
                     let drawn: Option<Drawn> = ui.data(|data| data.get_temp(kept)).or_else(|| {
-                        let sound = std::fs::read(&clip.path).ok().and_then(|bytes| breakerbox_audio::mix::Clip::from_file(&bytes).ok())?;
-                        let made: Drawn = std::sync::Arc::new((sound.seconds(), peaks(&sound.0, 230)));
+                        // One that can't be read is remembered as empty, so it isn't read again at every draw.
+                        let sound = std::fs::read(&clip.path).ok().and_then(|bytes| breakerbox_audio::mix::Clip::from_file(&bytes).ok());
+                        let made: Drawn = std::sync::Arc::new(sound.map_or((0.0, Vec::new()), |sound| (sound.seconds(), peaks(&sound.0, 230))));
                         ui.data_mut(|data| data.insert_temp(kept, made.clone()));
                         Some(made)
                     });

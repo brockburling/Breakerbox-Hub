@@ -176,6 +176,8 @@ pub enum LayerMotion {
     Rainbow,
     Breathing,
     Rain,
+    Screen,
+    Keys,
 }
 
 /// One layer of lighting: an effect with its own colors and pace, over
@@ -361,6 +363,10 @@ pub enum LightEffect {
     Wave,
     Pulse,
     Watercolor,
+    /// The colors on the main screen.
+    Screen,
+    /// Lights up where keys are pressed.
+    Keys,
 }
 
 /// How things stand with the memory's lights.
@@ -581,6 +587,10 @@ pub enum Kind {
     Memory,
     Graphics,
     Audio,
+    Headset,
+    Controller,
+    /// Keys with pictures on them, such as a Stream Deck.
+    Deck,
     Other,
 }
 

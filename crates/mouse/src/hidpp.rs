@@ -225,7 +225,7 @@ impl<C: Channel> Device<C> {
     pub fn battery(&mut self) -> Result<Option<Battery>, Error> {
         if let Some(place) = self.place_of(feature::BATTERY_UNIFIED)? {
             let answer = self.ask(place, 1, &[])?;
-            return Ok(Some(Battery { percent: Some(answer[0]), charging: matches!(answer[2], 1..=4), millivolts: None }));
+            return Ok(Some(Battery { percent: charge(answer[0], answer[1]), charging: matches!(answer[2], 1..=3), millivolts: None }));
         }
         if let Some(place) = self.place_of(feature::BATTERY_VOLTAGE)? {
             let answer = self.ask(place, 0, &[])?;
@@ -233,7 +233,7 @@ impl<C: Channel> Device<C> {
         }
         if let Some(place) = self.place_of(feature::BATTERY_LEVEL)? {
             let answer = self.ask(place, 0, &[])?;
-            return Ok(Some(Battery { percent: Some(answer[0]), charging: matches!(answer[2], 1..=4), millivolts: None }));
+            return Ok(Some(Battery { percent: Some(answer[0]).filter(|percent| *percent > 0), charging: matches!(answer[2], 1..=4), millivolts: None }));
         }
         Ok(None)
     }
@@ -349,6 +349,23 @@ pub enum SettingsFrom {
     Mouse,
     /// What the PC tells it.
     Pc,
+}
+
+/// A battery's charge from the two numbers a mouse gives: percent, and
+/// one of four rough steps (8 full, 4 good, 2 low, 1 nearly empty). A
+/// mouse that only knows steps says 0 percent, and one that has just
+/// woken can say 0 for both: a running mouse is never at nothing, so a
+/// zero is never taken at its word. Seen on a G502 X on a POWERPLAY
+/// mat: now and then it said 0 %, at 82 %.
+fn charge(percent: u8, steps: u8) -> Option<u8> {
+    match (percent, steps) {
+        (0, steps) if steps & 8 != 0 => Some(90),
+        (0, steps) if steps & 4 != 0 => Some(50),
+        (0, steps) if steps & 2 != 0 => Some(20),
+        (0, steps) if steps & 1 != 0 => Some(5),
+        (0, _) => None,
+        (percent, _) => Some(percent.min(100)),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -481,6 +498,7 @@ mod tests {
         let mut mouse = Device::new(&mut made, 1);
         assert_eq!(mouse.name(), Ok(Some("G502 X LIGHTSPEED".to_string())));
         assert_eq!(mouse.battery(), Ok(Some(Battery { percent: Some(77), charging: true, millivolts: None })));
+        assert_eq!((charge(82, 8), charge(0, 8), charge(0, 2), charge(0, 1), charge(0, 0)), (Some(82), Some(90), Some(20), Some(5), None), "a zero is never taken at its word");
         assert_eq!(mouse.dpi(), Ok(Some(1000)));
         assert_eq!(mouse.dpi_choices(), Ok(Some(DpiChoices { values: Vec::new(), range: Some((100, 25600, 50)) })));
         assert_eq!(mouse.report_rate(), Ok(Some((1, vec![1, 2, 4, 8]))));

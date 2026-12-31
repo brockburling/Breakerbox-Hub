@@ -1,5 +1,7 @@
 //! Lights that move: the color of one light at one moment.
 
+use crate::own::Spot;
+
 /// What the lights do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Effect {
@@ -19,6 +21,10 @@ pub enum Effect {
     Pulse,
     /// Soft, pale colors drifting slowly across the case.
     Watercolor,
+    /// The colors on the screen, each light by where it sits.
+    Screen,
+    /// A dim glow of the chosen color that lights up where a key is pressed.
+    Keys,
 }
 
 /// How long one full turn of an effect takes at each speed, 1 (slow) to
@@ -74,6 +80,24 @@ pub fn color_at(effect: Effect, base: [u8; 3], seconds: f32, across: f32, speed:
             // A third as fast, spread over part of the wheel, and washed out with white.
             wheel(turn / 3.0 - across * 0.35).map(|part| (f32::from(part) * 0.55 + 255.0 * 0.45).round() as u8)
         }
+        // By where the light sits across only: `color_on` knows how far down it is too.
+        Effect::Screen | Effect::Keys => color_on(effect, base, seconds, Spot::from((across, 0.5)), speed),
+    }
+}
+
+/// The same for a light whose whole place is known: across, down, and
+/// whether it is on a keyboard.
+pub fn color_on(effect: Effect, base: [u8; 3], seconds: f32, spot: Spot, speed: u8) -> [u8; 3] {
+    match effect {
+        // Until the screen has been looked at, the chosen color.
+        Effect::Screen => crate::live::screen_at(spot.across, spot.down).unwrap_or(base),
+        Effect::Keys => {
+            // A faster speed fades sooner.
+            let fade = [1.6, 1.1, 0.75, 0.5, 0.3][(speed.clamp(1, 5) - 1) as usize];
+            let level = 0.1 + 0.9 * crate::live::glow(spot.keys, fade);
+            base.map(|part| (part as f32 * level).round() as u8)
+        }
+        _ => color_at(effect, base, seconds, spot.across, speed),
     }
 }
 

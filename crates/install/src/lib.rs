@@ -17,7 +17,7 @@ mod shortcut;
 
 pub use elevate::{can_write_in, is_elevated, run_elevated, start_elevated};
 pub use manifest::{MANIFEST_FILE, Manifest};
-pub use places::{OLD_UNINSTALL_KEY, Places, RUN_KEY, Scope, UNINSTALL_KEY, common_files, installed_at, old_install_at, program_files};
+pub use places::{OLD_UNINSTALL_KEY, Places, RUN_KEY, Scope, UNINSTALL_KEY, common_files, installed_at, old_install_at, program_files, program_folders};
 pub use registry::{Hive, Key};
 pub use remove::{replace_old_install, uninstall};
 pub use setup::{APP_FILE, OLD_APP_FILE, PAWNIO_LICENSE_FILE, PAWNIO_SETUP_FILE, Payload, UNINSTALL_FILE, USBIP_LICENSE_FILE, USBIP_SETUP_FILE, install, stop_running};

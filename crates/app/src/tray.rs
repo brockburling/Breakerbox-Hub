@@ -107,6 +107,14 @@ impl Tray {
 
     /// Takes the icon out of the tray now, for a quit that won't get to
     /// tidy up.
+    /// Windows' number for the icon's own hidden window.
+    pub fn window(&self) -> isize {
+        #[cfg(windows)]
+        return self._icon.window_handle() as isize;
+        #[cfg(not(windows))]
+        0
+    }
+
     pub fn hide(&self) {
         let _ = self._icon.set_visible(false);
     }

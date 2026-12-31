@@ -1,6 +1,6 @@
 //! The plugged-in ones: finding them in Windows' list and opening them.
 
-use crate::{Lit, Wire, gigabyte, lamps, deck, logitech, makers, nzxt, pad_names, pads, razer, rongyuan, via};
+use crate::{Lit, Wire, gigabyte, hubs, lamps, deck, logitech, makers, nzxt, pad_names, pads, razer, rongyuan, via};
 use breakerbox_hid::{HidDevice, Listed};
 use breakerbox_link::TransportError;
 
@@ -30,6 +30,10 @@ impl Wire for Cable {
     fn get_feature(&mut self, number: u8, size: usize) -> Result<Vec<u8>, String> {
         self.0.get_feature(number, size).map_err(said)
     }
+
+    fn flush(&mut self) {
+        self.0.flush();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +43,7 @@ enum Family {
     /// How long its messages are: written ones and feature reports.
     Maker(usize, usize),
     Nzxt,
+    Hub,
     Gigabyte,
     /// A Sony controller's light bar, and how long the controller's reports are.
     Bar(usize),
@@ -66,6 +71,11 @@ pub struct Found {
 /// more than one way is listed once: by its maker's way first, since
 /// that one is sure to know every light it has.
 pub fn look(skip: impl Fn(u16, u16) -> bool) -> Vec<Found> {
+    look_all(skip).0
+}
+
+/// The same, and every device in Windows' list beside them, by its numbers and name.
+pub fn look_all(skip: impl Fn(u16, u16) -> bool) -> (Vec<Found>, Vec<(u16, u16, String)>) {
     let mut found: Vec<Found> = Vec::new();
     let all = breakerbox_hid::list();
     let names: Vec<(u16, u16, String)> = all.iter().map(|listed| (listed.vid, listed.pid, listed.name.clone())).collect();
@@ -74,7 +84,7 @@ pub fn look(skip: impl Fn(u16, u16) -> bool) -> Vec<Found> {
     for listed in all {
         let Some(family) = family_of(&listed).filter(|_| !skip(listed.vid, listed.pid)) else { continue };
         let rank = |family: Family| match family {
-            Family::Razer | Family::Maker(..) | Family::Nzxt | Family::Gigabyte | Family::Bar(_) => 0,
+            Family::Razer | Family::Maker(..) | Family::Nzxt | Family::Hub | Family::Gigabyte | Family::Bar(_) => 0,
             Family::Lamps(_) => 1,
             Family::Via => 2,
             Family::RongYuan(own_part) => 3 + u8::from(own_part),
@@ -88,7 +98,7 @@ pub fn look(skip: impl Fn(u16, u16) -> bool) -> Vec<Found> {
             None => found.push(one),
         }
     }
-    found
+    (found, names)
 }
 
 /// A device's own name. A maker's program can stand a made-up device in
@@ -112,6 +122,9 @@ fn family_of(listed: &Listed) -> Option<Family> {
     }
     if gigabyte::known(listed.vid, listed.pid, (listed.usage_page, listed.usage), listed.feature) {
         return Some(Family::Gigabyte);
+    }
+    if hubs::known(listed.vid, listed.pid, (listed.usage_page, listed.usage), listed.output) {
+        return Some(Family::Hub);
     }
     if is_pad(listed) && pads::sony(listed.vid, listed.pid).is_some() {
         return Some(Family::Bar(listed.input));
@@ -256,11 +269,35 @@ pub fn nzxt_here() -> bool {
     nzxt_listed().is_some()
 }
 
-/// Opens the NZXT cooler or fan controller, if there is one: its product number and itself.
-pub fn open_nzxt() -> Option<(u16, nzxt::Nzxt)> {
-    let listed = nzxt_listed()?;
+/// A Razer mouse whose settings Breakerbox knows, where one is plugged
+/// in: its product, and the way to the part that takes its settings.
+/// Nothing is sent.
+pub fn razer_mouse_here() -> Option<(u16, String)> {
+    breakerbox_hid::list().into_iter().find(|listed| listed.vid == razer::VENDOR && razer::mouse_known(listed.pid) && listed.feature == razer::REPORT).map(|listed| (listed.pid, listed.path))
+}
+
+/// Opens it. Nothing is sent yet.
+pub fn open_razer_mouse(product: u16, path: &str) -> Option<razer::Mouse> {
+    razer::Mouse::new(product, open_wire(path).ok()?)
+}
+
+fn fan_box_listed() -> Option<Listed> {
+    breakerbox_hid::list().into_iter().find(|listed| (crate::commander::turns(listed.vid, listed.pid) || nzxt::turns(listed.vid, listed.pid)) && listed.output > 1)
+}
+
+/// Whose box of fans is plugged in, where it isn't Corsair's iCUE LINK hub: the maker's number. Nothing is sent.
+pub fn fan_box_here() -> Option<u16> {
+    fan_box_listed().map(|listed| listed.vid)
+}
+
+/// Opens it: what its fans go by ("corsair:0c10"), and itself.
+pub fn open_fan_box() -> Option<(String, Box<dyn crate::Turns>)> {
+    let listed = fan_box_listed()?;
     let wire = Box::new(Cable(HidDevice::open_any(&listed.path).ok()?));
-    Some((listed.pid, nzxt::Nzxt::new(listed.pid, wire).ok()?))
+    if listed.vid == nzxt::VENDOR {
+        return Some((format!("nzxt:{:04x}", listed.pid), Box::new(nzxt::Nzxt::new(listed.pid, wire).ok()?)));
+    }
+    Some((format!("corsair:{:04x}", listed.pid), crate::commander::open(listed.pid, listed.output, wire).ok()?))
 }
 
 /// Opens one and asks what it is. Its look isn't changed yet.
@@ -274,6 +311,7 @@ pub fn open(found: &Found) -> Result<Box<dyn Lit>, String> {
             Box::new(makers::Made::new(found.vid, found.pid, (written, feature), wire, other)?)
         },
         Family::Bar(input) => Box::new(pads::Bar::new(found.vid, found.pid, input, wire)?),
+        Family::Hub => hubs::open(found.vid, found.pid, wire)?,
         Family::Gigabyte => Box::new(gigabyte::Board::new(found.pid, wire)?),
         Family::Nzxt => Box::new(nzxt::Lights::new(found.pid, wire)?),
         Family::Lamps(reports) => Box::new(lamps::Lamps::new(name, reports, wire)?),

@@ -26,6 +26,10 @@ pub struct Gear {
     pub kind: Kind,
     /// What is in the way, if anything is.
     pub says: Option<String>,
+    /// The program that has it, if one does.
+    pub held_by: Option<&'static str>,
+    /// It can follow a moving effect; one that can't gets the steady color.
+    pub moves: bool,
 }
 
 struct Wanted {
@@ -99,6 +103,7 @@ pub fn holder(key: &str, running: &[String]) -> Option<&'static str> {
         Some("1532") => &[("razer synapse", "Razer Synapse"), ("razerappengine", "Razer Synapse"), ("razer central", "Razer Synapse")],
         Some("046d") => &[("lghub_agent", "G HUB")],
         Some("1b1c") => &[("icue", "iCUE")],
+        Some("0cf2") => &[("l-connect", "L-Connect")],
         Some("1038") => &[("steelseriesgg", "SteelSeries GG"), ("steelseriesengine", "SteelSeries GG")],
         Some("054c") => &[("ds4windows", "DS4Windows")],
         Some("1e71") => &[("nzxt cam", "NZXT CAM")],
@@ -116,8 +121,16 @@ pub fn holder(key: &str, running: &[String]) -> Option<&'static str> {
     all.iter().chain(own).find(|(word, _)| runs(word)).map(|(_, name)| *name)
 }
 
+/// The colors a device has from one side to the other, `across` of them, `seconds` in: for a picture of it.
+pub fn preview(lighting: &Lighting, key: &str, across: usize, seconds: f32, moves: bool) -> Vec<[u8; 3]> {
+    let spots: Vec<(f32, f32)> = (0..across).map(|at| ((at as f32 + 0.5) / across as f32, 0.5)).collect();
+    let wanted = Wanted { lighting: Lighting { brightness: 100, ..lighting.clone() }, layers: crate::engine::layers_of(lighting), began: Instant::now(), dark: false };
+    colors(&wanted, key, &spots, seconds, moves, false)
+}
+
 /// Each light's color `seconds` in.
-fn colors(wanted: &Wanted, key: &str, spots: &[(f32, f32)], seconds: f32, moves: bool) -> Vec<[u8; 3]> {
+/// `keyboard`: its lights are keys, lit one by one where an effect goes by the keys pressed.
+fn colors(wanted: &Wanted, key: &str, spots: &[(f32, f32)], seconds: f32, moves: bool, keyboard: bool) -> Vec<[u8; 3]> {
     let lighting = &wanted.lighting;
     if lighting.off || wanted.dark {
         return vec![[0; 3]; spots.len()];
@@ -129,8 +142,9 @@ fn colors(wanted: &Wanted, key: &str, spots: &[(f32, f32)], seconds: f32, moves:
         .iter()
         .map(|spot| {
             let color = if moves {
-                breakerbox_cooling::layers::stack_any(&wanted.layers, &[key], seconds, *spot)
-                    .unwrap_or_else(|| breakerbox_cooling::effects::color_at(crate::engine::effect_of(lighting.effect), own.unwrap_or(lighting.all), seconds, spot.0, speed))
+                let at = if keyboard { breakerbox_cooling::own::Spot::on_keyboard(*spot, spots.len()) } else { (*spot).into() };
+                breakerbox_cooling::layers::stack_any(&wanted.layers, &[key], seconds, at)
+                    .unwrap_or_else(|| breakerbox_cooling::effects::color_on(crate::engine::effect_of(lighting.effect), own.unwrap_or(lighting.all), seconds, at, speed))
             } else {
                 // The steady color: its own, or everything's, or a made effect's first.
                 own.unwrap_or_else(|| lighting.own.as_ref().and_then(|made| made.colors.first()).map_or(lighting.all, |(_, [red, green, blue, _])| [*red, *green, *blue]))
@@ -183,17 +197,21 @@ pub fn start(pretend: bool) {
                 let wanted = held(&desk.wanted);
                 if let Some(wanted) = wanted.as_ref() {
                     let moving = wanted.lighting.effect != breakerbox_core::LightEffect::Steady || breakerbox_cooling::layers::moving(&wanted.layers);
-                    if crate::engine::by_sound(&wanted.lighting) && !held_gear.is_empty() && !pretend {
-                        crate::soundlight::heed();
+                    if !held_gear.is_empty() && !pretend {
+                        crate::engine::heed(&wanted.lighting);
                     }
                     let seconds = wanted.began.elapsed().as_secs_f32();
                     // The colors are worked out here, and sent once the lock is let go of.
-                    let looks: Vec<Option<Vec<[u8; 3]>>> = held_gear
+                    let looks: Vec<Turn> = held_gear
                         .iter()
                         .map(|one| {
+                            // One in trouble, or another program's, waits for the next look around.
+                            if one.trouble.is_some() || holder(&one.key, &running).is_some() {
+                                return Turn::Left;
+                            }
                             let pace = Duration::from_millis(one.lit.pace());
-                            let due = one.at.is_none_or(|at| at.elapsed() >= pace);
-                            (due && one.trouble.is_none() && holder(&one.key, &running).is_none()).then(|| colors(wanted, &one.key, one.lit.spots(), seconds, one.lit.moves()))
+                            let since = one.at.map_or(pace, |at| at.elapsed());
+                            if since < pace { Turn::Soon(pace - since) } else { Turn::Show(colors(wanted, &one.key, one.lit.spots(), seconds, one.lit.moves(), one.lit.kind() == Kind::Keyboard)) }
                         })
                         .collect();
                     drop_and_show(&mut held_gear, looks, moving, &mut sooner);
@@ -201,7 +219,8 @@ pub fn start(pretend: bool) {
             }
             let now: Vec<Gear> = held_gear
                 .iter()
-                .map(|one| Gear { key: one.key.clone(), name: one.lit.name().to_string(), kind: one.lit.kind(), says: holder(&one.key, &running).map(|app| format!("Paused while {app} is running.")).or_else(|| one.trouble.clone()) })
+                .map(|one| (one, holder(&one.key, &running)))
+                .map(|(one, held_by)| Gear { key: one.key.clone(), name: one.lit.name().to_string(), kind: one.lit.kind(), moves: one.lit.moves(), held_by, says: held_by.map(|app| format!("Paused while {app} is running.")).or_else(|| one.trouble.clone()) })
                 .collect();
             let mut listed = held(&desk.gear);
             if *listed != now {
@@ -216,15 +235,28 @@ pub fn start(pretend: bool) {
     });
 }
 
-fn drop_and_show(gear: &mut [Held], looks: Vec<Option<Vec<[u8; 3]>>>, moving: bool, sooner: &mut Duration) {
+/// What one device is to do this time.
+enum Turn {
+    /// Nothing until the next look around.
+    Left,
+    /// It has just been told: again after this long.
+    Soon(Duration),
+    Show(Vec<[u8; 3]>),
+}
+
+fn drop_and_show(gear: &mut [Held], looks: Vec<Turn>, moving: bool, sooner: &mut Duration) {
     for (one, look) in gear.iter_mut().zip(looks) {
+        let look = match look {
+            Turn::Left => continue,
+            Turn::Soon(left) => {
+                *sooner = (*sooner).min(left);
+                continue;
+            }
+            Turn::Show(look) => look,
+        };
         if moving && one.lit.moves() {
             *sooner = (*sooner).min(Duration::from_millis(one.lit.pace()));
         }
-        let Some(look) = look else {
-            *sooner = (*sooner).min(Duration::from_millis(one.lit.pace()));
-            continue;
-        };
         if one.shown.as_ref() == Some(&look) {
             // Most keep a look. Some have to hear it again now and then.
             let Some(again) = one.lit.again().map(Duration::from_millis) else { continue };
@@ -235,12 +267,32 @@ fn drop_and_show(gear: &mut [Held], looks: Vec<Option<Vec<[u8; 3]>>>, moving: bo
             }
         }
         one.at = Some(Instant::now());
-        match one.lit.show(&look) {
+        let _showing = crate::log::doing(&format!("sending colors to {}", one.lit.name()), Duration::from_millis(700));
+        let done = one.lit.show(&look);
+        if let Some(note) = one.lit.note() {
+            crate::log::say("lights", &note);
+        }
+        match done {
             Ok(()) => one.shown = Some(look),
             Err(why) => {
+                crate::log::say("lights", &format!("{} ({}) isn't taking colors: {why}", one.lit.name(), one.key));
                 one.shown = None;
                 one.trouble = Some(format!("This device isn't taking colors: {why}."));
             }
+        }
+    }
+}
+
+/// Whether each microphone is muted in Windows, written to the log when
+/// that changes. Only read, never set: Breakerbox mutes no microphone in
+/// Windows. A microphone with a mute button of its own can go quiet with
+/// nobody touching it; the log then says when, and whether Windows saw it,
+/// beside what was plugged in or unplugged at that time.
+#[cfg(windows)]
+fn note_mics() {
+    for mic in breakerbox_audio::endpoints().unwrap_or_default().iter().filter(|one| one.flow == breakerbox_audio::Flow::Records) {
+        if let Ok(level) = mic.level() {
+            crate::log::stands(&format!("microphone {}", mic.name), if level.muted { "muted in Windows" } else { "not muted in Windows" });
         }
     }
 }
@@ -249,9 +301,13 @@ fn drop_and_show(gear: &mut [Held], looks: Vec<Option<Vec<[u8; 3]>>>, moving: bo
 #[cfg(windows)]
 fn find(gear: &mut Vec<Held>, refused: &mut Vec<String>, running: &mut Vec<String>) {
     use breakerbox_devices::{Lister, WindowsLister};
-    let here = breakerbox_gear::look(|vid, pid| ELSEWHERE.contains(&(vid, pid)));
+    let _looking = crate::log::doing("looking for lit devices", Duration::from_secs(3));
+    let (here, plugged) = breakerbox_gear::look_all(|vid, pid| ELSEWHERE.contains(&(vid, pid)));
+    crate::log::devices(plugged.into_iter());
+    note_mics();
     let key = |found: &breakerbox_gear::Found| format!("gear:{:04x}:{:04x}", found.vid, found.pid);
-    gear.retain(|one| here.iter().any(|found| key(found) == one.key));
+    gear.retain(|one| !one.key.starts_with("gear:") || here.iter().any(|found| key(found) == one.key));
+    elsewhere(gear);
     // One that can't be lit isn't asked again until it is plugged in anew.
     refused.retain(|path| here.iter().any(|found| &found.path == path));
     if let Some(desk) = DESK.get() {
@@ -268,18 +324,23 @@ fn find(gear: &mut Vec<Held>, refused: &mut Vec<String>, running: &mut Vec<Strin
             continue;
         }
         if let Some(app) = holder(&key, running) {
+            crate::log::stands(&format!("lights {key}"), &format!("left to {app}, which is running"));
             if let Some(desk) = DESK.get() {
                 held(&desk.unlit).push((key, format!("{LEFT_TO} {app}")));
             }
             continue;
         }
         match breakerbox_gear::open(found) {
-            Ok(lit) => gear.push(Held { key, lit, shown: None, at: None, trouble: None }),
+            Ok(lit) => {
+                crate::log::say("lights", &format!("lighting {} ({key}), {} lights", lit.name(), lit.spots().len()));
+                gear.push(Held { key, lit, shown: None, at: None, trouble: None })
+            }
             Err(why) => {
                 // A wireless one that is asleep or off is asked again.
                 if !why.contains("NotThere") {
                     refused.push(found.path.clone());
                 }
+                crate::log::stands(&format!("lights {key}"), &format!("not lit: {why}"));
                 if let Some(desk) = DESK.get() {
                     let mut unlit = held(&desk.unlit);
                     unlit.retain(|(one, _)| *one != key);
@@ -288,9 +349,38 @@ fn find(gear: &mut Vec<Held>, refused: &mut Vec<String>, running: &mut Vec<Strin
             }
         }
     }
+    for one in gear.iter() {
+        let how = holder(&one.key, running).map_or_else(|| one.trouble.clone().unwrap_or_else(|| "lit".to_string()), |app| format!("paused while {app} is running"));
+        crate::log::stands(&format!("lights {}", one.key), &how);
+    }
     for one in gear.iter_mut().filter(|one| holder(&one.key, running).is_some()) {
         // Whatever the other program shows, Breakerbox says its colors again afterwards.
         one.shown = None;
+    }
+}
+
+/// Lights that aren't devices in Windows' list: those of a box of fans
+/// the cooling runs, which can only be lit through it. One that stopped
+/// taking colors is let go of, and taken in again when it is back.
+#[cfg(windows)]
+fn elsewhere(gear: &mut Vec<Held>) {
+    use crate::nzxtfans::LIGHTS_KEY;
+    // Those on the home network the user has in the list and switched on.
+    let wanted = crate::netlights::keys();
+    gear.retain(|one| !one.key.starts_with(crate::netlights::START) || wanted.contains(&one.key));
+    for key in wanted {
+        if !gear.iter().any(|one| one.key == key)
+            && let Some(lit) = crate::netlights::open(&key)
+        {
+            crate::log::say("lights", &format!("lighting {} ({}), {} lights", lit.name(), key.split(':').take(2).collect::<Vec<_>>().join(":"), lit.spots().len()));
+            gear.push(Held { key, lit, shown: None, at: None, trouble: None });
+        }
+    }
+    gear.retain(|one| one.key != LIGHTS_KEY || (one.trouble.is_none() && crate::nzxtfans::lights_here()));
+    if !gear.iter().any(|one| one.key == LIGHTS_KEY)
+        && let Some(lit) = crate::nzxtfans::lights()
+    {
+        gear.push(Held { key: LIGHTS_KEY.to_string(), lit, shown: None, at: None, trouble: None });
     }
 }
 
@@ -312,17 +402,17 @@ mod tests {
     fn gear_goes_with_everything_else_unless_it_has_a_color_of_its_own() {
         let spots = [(0.0, 0.5), (1.0, 0.5)];
         let plain = Lighting { all: [200, 100, 0], brightness: 50, ..Lighting::default() };
-        assert_eq!(colors(&wanted(plain.clone()), "gear:a", &spots, 1.0, true), [[100, 50, 0]; 2]);
+        assert_eq!(colors(&wanted(plain.clone()), "gear:a", &spots, 1.0, true, false), [[100, 50, 0]; 2]);
         let own = Lighting { each: [("gear:a".to_string(), [0, 0, 200])].into(), ..plain.clone() };
-        assert_eq!((colors(&wanted(own.clone()), "gear:a", &spots, 1.0, true), colors(&wanted(own), "gear:b", &spots, 1.0, true)), (vec![[0, 0, 100]; 2], vec![[100, 50, 0]; 2]));
-        assert_eq!(colors(&wanted(Lighting { off: true, ..plain.clone() }), "gear:a", &spots, 1.0, true), [[0; 3]; 2]);
+        assert_eq!((colors(&wanted(own.clone()), "gear:a", &spots, 1.0, true, false), colors(&wanted(own), "gear:b", &spots, 1.0, true, false)), (vec![[0, 0, 100]; 2], vec![[100, 50, 0]; 2]));
+        assert_eq!(colors(&wanted(Lighting { off: true, ..plain.clone() }), "gear:a", &spots, 1.0, true, false), [[0; 3]; 2]);
         // An effect runs across its lights; gear that can't follow gets the steady color.
         let rainbow = Lighting { effect: LightEffect::Rainbow, ..plain.clone() };
-        let moving = colors(&wanted(rainbow.clone()), "gear:a", &[(0.0, 0.5), (0.4, 0.5)], 1.0, true);
+        let moving = colors(&wanted(rainbow.clone()), "gear:a", &[(0.0, 0.5), (0.4, 0.5)], 1.0, true, false);
         assert_ne!(moving[0], moving[1]);
-        assert_eq!(colors(&wanted(rainbow), "gear:a", &spots, 1.0, false), [[100, 50, 0]; 2]);
+        assert_eq!(colors(&wanted(rainbow), "gear:a", &spots, 1.0, false, false), [[100, 50, 0]; 2]);
         let made = LightLayer { colors: vec![(0, [0, 200, 0, 255])], brightness: 100, millis: 1000, own: Some(OwnEffect { path: OwnPath::Across, ..OwnEffect::default() }), ..LightLayer::default() };
-        assert_eq!(colors(&wanted(Lighting { own: Some(made), ..plain }), "gear:a", &spots, 1.0, false), [[0, 100, 0]; 2]);
+        assert_eq!(colors(&wanted(Lighting { own: Some(made), ..plain }), "gear:a", &spots, 1.0, false, false), [[0, 100, 0]; 2]);
     }
 
     #[test]

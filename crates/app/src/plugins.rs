@@ -252,7 +252,7 @@ mod host {
                 if let Some(dir) = file.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                if std::fs::write(&file, &bytes).is_ok() {
+                if breakerbox_core::write_whole(&file, &bytes).is_ok() {
                     self.kept = bytes;
                 }
             }
@@ -353,7 +353,7 @@ mod host {
                         if let Some(dir) = file.parent() {
                             let _ = std::fs::create_dir_all(dir);
                         }
-                        let _ = std::fs::write(&file, &bytes);
+                        let _ = breakerbox_core::write_whole(&file, &bytes);
                         // At work already: it takes them now, and its screen shows them.
                         if let (Some(target), Some((sound, controls))) = (loaded.get_mut(&to), unpack(&bytes)) {
                             target.plugin.set_state(sound);

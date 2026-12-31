@@ -173,7 +173,7 @@ impl Hand {
             return true;
         }
         let kept: Kept = self.before.iter().map(|(serial, before)| (serial.clone(), (before.mode, before.duty, before.main))).collect();
-        serde_json::to_string(&kept).ok().is_some_and(|text| std::fs::write(file, text).is_ok())
+        serde_json::to_string(&kept).ok().is_some_and(|text| breakerbox_core::write_whole(file, text.as_bytes()).is_ok())
     }
 
     fn take(&mut self, board: &mut dyn Headers, serial: &str) -> bool {

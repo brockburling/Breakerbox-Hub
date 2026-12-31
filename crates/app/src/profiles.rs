@@ -75,6 +75,9 @@ pub struct Profile {
     pub sets: std::collections::BTreeMap<String, Value>,
     #[serde(default)]
     pub shortcut: Option<Shortcut>,
+    /// Switched to by itself every day at this time: the hour (0 to 23) and the minute.
+    #[serde(default)]
+    pub at: Option<(u8, u8)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -230,7 +233,7 @@ impl Profiles {
             return Err("That's as many profiles as there can be. Remove one first.".into());
         }
         self.keep_active(hands);
-        self.all.push(Profile { sets: gathered(covers, hands), name: name.clone(), covers: covers.to_vec(), shortcut: None });
+        self.all.push(Profile { sets: gathered(covers, hands), name: name.clone(), covers: covers.to_vec(), shortcut: None, at: None });
         self.active = Some(name);
         Ok(())
     }
@@ -268,6 +271,8 @@ impl Profiles {
 
 /// Switches to a profile. All of it is one change, and one undo.
 pub fn switch(name: &str, hands: &mut Hands) -> Result<(), String> {
+    let _switching = crate::log::doing("switching profile", std::time::Duration::from_secs(3));
+    crate::log::say("profile", &format!("switching to {name}"));
     let mut profiles = Profiles::load(hands.dir);
     // What was changed while the one in use was in use is its own.
     profiles.keep_active(hands);
@@ -293,6 +298,101 @@ pub fn switch(name: &str, hands: &mut Hands) -> Result<(), String> {
     // Last, so that a profile is only said to be in use once it was set.
     wanted.push((FILE.to_string(), now, new));
     crate::changes::together("Profile", &from, name, wanted, hands)
+}
+
+/// Where it is kept which timed switch was done last, so each is done once.
+const TIMES_FILE: &str = "profile-times.txt";
+/// Whether any profile has a time of day: nothing is read or looked at otherwise.
+static TIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The days since 1970 began, for a date: so that yesterday is today less one.
+fn day_number(year: i64, month: i64, day: i64) -> i64 {
+    // (Counted in years that begin in March, so a leap day is a year's last.)
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year.rem_euclid(400);
+    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+}
+
+/// Today's number and the minutes since midnight, from the PC's own clock as `backup::clock` says it ("2026-12-27 21.05.09").
+fn today(clock: &str) -> Option<(i64, u16)> {
+    let mut parts = clock.split(['-', ' ', '.']).map(|part| part.parse::<i64>().ok());
+    let (year, month, day, hour, minute) = (parts.next()??, parts.next()??, parts.next()??, parts.next()??, parts.next()??);
+    Some((day_number(year, month, day), (hour * 60 + minute) as u16))
+}
+
+impl Profiles {
+    /// The profile whose time of day came last, going by today's number
+    /// and the minutes since midnight: its name, and that very moment
+    /// (the day it fell on, and the minutes since that day's midnight).
+    pub fn timed(&self, day: i64, minutes: u16) -> Option<(&str, Moment)> {
+        let timed = || self.all.iter().filter_map(|profile| profile.at.map(|(hour, minute)| (u16::from(hour) * 60 + u16::from(minute), profile)));
+        // Today's latest that has come; before the day's first, yesterday's last.
+        let (on, (at, profile)) = match timed().filter(|(at, _)| *at <= minutes).max_by_key(|(at, _)| *at) {
+            Some(came) => (day, came),
+            None => (day - 1, timed().max_by_key(|(at, _)| *at)?),
+        };
+        Some((&profile.name, (on, at)))
+    }
+}
+
+/// A day's number and the minutes since its midnight.
+type Moment = (i64, u16);
+
+/// The last moment a timed switch was done for, as it is kept.
+fn done_at(dir: &Path) -> Option<Moment> {
+    let text = std::fs::read_to_string(dir.join(TIMES_FILE)).ok()?;
+    let mut parts = text.split_whitespace();
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+fn keep_done((day, minutes): Moment, dir: &Path) {
+    let _ = breakerbox_core::write_whole(&dir.join(TIMES_FILE), format!("{day} {minutes}").as_bytes());
+}
+
+/// Whether a moment is still to be done: only one later than the last
+/// done. So renaming or removing a profile never brings an older time back.
+fn due(moment: Moment, done: Option<Moment>) -> bool {
+    done.is_none_or(|done| moment > done)
+}
+
+/// Said when the times of day were changed: only times still to come
+/// count from now on, so setting 10 PM in the afternoon doesn't switch
+/// at once for last night's.
+pub fn times_changed(dir: &Path, profiles: &Profiles) {
+    TIMED.store(profiles.all.iter().any(|profile| profile.at.is_some()), std::sync::atomic::Ordering::Relaxed);
+    // (This very minute counts as done: a time set for a minute ago doesn't switch now.)
+    if let Some(now) = today(&crate::backup::clock()) {
+        keep_done(now, dir);
+    }
+}
+
+/// Switches to each profile at its time of day, for as long as the
+/// program runs. A time that passed while the PC was off is made up for
+/// at the start. Twice a minute the clock is looked at, and only while
+/// a profile has a time.
+pub fn keep_time(dir: std::path::PathBuf) {
+    TIMED.store(Profiles::load(&dir).all.iter().any(|profile| profile.at.is_some()), std::sync::atomic::Ordering::Relaxed);
+    let _ = std::thread::Builder::new().name("profile times".into()).spawn(move || {
+        loop {
+            if TIMED.load(std::sync::atomic::Ordering::Relaxed)
+                && let Some((day, minutes)) = today(&crate::backup::clock())
+            {
+                let profiles = Profiles::load(&dir);
+                if let Some((name, moment)) = profiles.timed(day, minutes)
+                    && due(moment, done_at(&dir))
+                {
+                    keep_done(moment, &dir);
+                    if profiles.active.as_deref() != Some(name) {
+                        crate::log::say("profile", &format!("time for {name}"));
+                        ask(name);
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    });
 }
 
 /// What other parts of the program asked to be switched to: a
@@ -448,8 +548,33 @@ mod tests {
     }
 
     #[test]
+    fn each_profile_with_a_time_of_day_is_switched_to_when_that_time_has_come() {
+        let timed = |name: &str, at| Profile { name: name.into(), covers: vec![Covers::Lights], sets: Default::default(), shortcut: None, at };
+        let profiles = Profiles { all: vec![timed("Day", Some((8, 0))), timed("Night", Some((22, 30))), timed("Stream", None)], active: None };
+        let said = |day, hour: u16, minute: u16| profiles.timed(day, hour * 60 + minute).map(|(name, moment)| (name.to_string(), moment));
+        assert_eq!(said(100, 9, 0), Some(("Day".into(), (100, 480))));
+        assert_eq!(said(100, 22, 29).unwrap().0, "Day");
+        assert_eq!(said(100, 22, 30), Some(("Night".into(), (100, 1350))));
+        // Before the day's first, last night's still stands, and is the same moment as it was then.
+        assert_eq!(said(101, 7, 59), Some(("Night".into(), (100, 1350))));
+        // Each moment is done once. With Night removed at 11 PM, Day's morning isn't done over.
+        assert!(due((100, 1350), Some((100, 480))) && !due((100, 1350), Some((100, 1350))) && !due((100, 480), Some((100, 1350))) && due((100, 480), None));
+        let dir = std::env::temp_dir().join(format!("breakerbox-times-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(done_at(&dir), None);
+        keep_done((100, 1350), &dir);
+        assert_eq!(done_at(&dir), Some((100, 1350)));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(Profiles { all: vec![timed("Stream", None)], active: None }.timed(100, 600), None);
+        // The clock, read: the last day of February in a leap year, and the day after.
+        assert_eq!(today("2028-02-29 21.05.09"), Some((day_number(2028, 3, 1) - 1, 21 * 60 + 5)));
+        assert_eq!((day_number(1970, 1, 1), day_number(2026, 12, 31), day_number(2027, 1, 1)), (0, 20818, 20819));
+        assert_eq!(today("not a clock"), None);
+    }
+
+    #[test]
     fn names_are_kept_apart_and_the_one_in_use_goes_along() {
-        let profile = |name: &str| Profile { name: name.into(), covers: vec![Covers::Sound], sets: Default::default(), shortcut: None };
+        let profile = |name: &str| Profile { name: name.into(), covers: vec![Covers::Sound], sets: Default::default(), shortcut: None, at: None };
         let mut profiles = Profiles { all: vec![profile("Work"), profile("Games")], active: Some("Work".into()) };
         assert!(!profiles.rename("Work", "games") && !profiles.rename("Work", " ") && profiles.rename("Work", "Office"));
         assert_eq!(profiles.active.as_deref(), Some("Office"));

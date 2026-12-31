@@ -71,6 +71,15 @@ pub fn pipe_name(user: &str) -> String {
     format!(r"\\.\pipe\breakerbox-{safe}")
 }
 
+/// Writes a file whole or not at all: beside the old one first, then
+/// swapped in. A PC that loses power in between keeps the old one.
+pub fn write_whole(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut part = file.as_os_str().to_owned();
+    part.push(".part");
+    std::fs::write(&part, bytes)?;
+    std::fs::rename(&part, file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

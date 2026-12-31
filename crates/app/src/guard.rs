@@ -45,7 +45,7 @@ impl Names {
 
     /// Whether it was kept: a name is only changed once the old one is safe.
     pub fn save(&self, dir: &Path, what: &str) -> bool {
-        serde_json::to_vec_pretty(self).ok().is_some_and(|bytes| std::fs::write(Names::file(dir, what), bytes).is_ok())
+        serde_json::to_vec_pretty(self).ok().is_some_and(|bytes| breakerbox_core::write_whole(&Names::file(dir, what), &bytes).is_ok())
     }
 }
 

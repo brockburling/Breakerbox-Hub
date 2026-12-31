@@ -252,6 +252,23 @@ pub fn back_again(chosen: Option<&String>, using: Option<&String>, there: &[Stri
     standing_in(chosen, using) && chosen.is_some_and(|chosen| there.contains(chosen))
 }
 
+/// Which output to listen on: the chosen one, unless it is away (not in
+/// `there`) or switched off; then the second choice; then, where the
+/// user chose nothing or neither is there, `None`: Windows' own.
+pub fn listen_choice<'a>(first: Option<&'a String>, second: Option<&'a String>, there: &[String], first_off: bool) -> Option<&'a String> {
+    let here = |id: &&String| there.contains(id);
+    first.filter(|id| !first_off && here(id)).or_else(|| second.filter(|_| first.is_some()).filter(here))
+}
+
+/// Whether a headset and a sound output are the same thing, going by
+/// their names: Windows' name for the output holds a word of the
+/// headset's model ("Arctis", "G733", "Cloud"), a maker's name apart.
+pub fn same_headset(headset: &str, output: &str) -> bool {
+    const SAY_LITTLE: [&str; 14] = ["steelseries", "logitech", "corsair", "hyperx", "razer", "wireless", "generation", "headset", "gaming", "audio", "stereo", "the", "pro", "max"];
+    let output = output.to_lowercase();
+    headset.split(|letter: char| !letter.is_alphanumeric()).map(str::to_lowercase).filter(|word| word.len() >= 3 && !SAY_LITTLE.contains(&word.as_str()) && word != "or").any(|word| output.contains(&word))
+}
+
 /// The sound of the user's own mixes for one stretch: each mix's number
 /// and its sum (left, right, left, right).
 pub type MixSums = Vec<(u32, Vec<f32>)>;
@@ -411,7 +428,7 @@ mod new_games {
         if games.is_empty() {
             let _ = std::fs::remove_file(dir.join(FILE));
         } else if let Ok(bytes) = serde_json::to_vec_pretty(games) {
-            let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(FILE), bytes));
+            let _ = std::fs::create_dir_all(dir).and_then(|()| breakerbox_core::write_whole(&dir.join(FILE), &bytes));
         }
     }
 }
@@ -495,6 +512,14 @@ pub struct Set {
     /// is the output Windows uses itself.
     #[serde(default)]
     pub listen_on: Option<String>,
+    /// What to listen on while the chosen output isn't there. `None`: whatever Windows uses then.
+    #[serde(default)]
+    pub listen_second: Option<String>,
+    /// Also go to the second output while the chosen one is a wireless
+    /// headset that is switched off (its receiver stays plugged in, so
+    /// Windows doesn't notice).
+    #[serde(default = "yes")]
+    pub second_when_off: bool,
     /// Hold what the user listens on for Breakerbox alone, so a share
     /// of the whole screen doesn't hear what Breakerbox plays there.
     #[serde(default)]
@@ -533,7 +558,7 @@ pub struct Set {
 
 impl Default for Set {
     fn default() -> Self {
-        Set { on: false, mic: None, level: 100, muted: false, hear_self: false, effects: starting_effects(), effects_on: true, listen_alone: false, mic_name: mic_named(), guard: true, clip_categories: Vec::new(), clips: Vec::new(), own_devices: false, channels: Vec::new(), listen_on: None, stream: false, eq_saved: Vec::new(), second_mix: false, mixes: Vec::new(), voice_in_mixes: Vec::new(), clips_in_mixes: Vec::new() }
+        Set { on: false, mic: None, level: 100, muted: false, hear_self: false, effects: starting_effects(), effects_on: true, listen_alone: false, mic_name: mic_named(), guard: true, clip_categories: Vec::new(), clips: Vec::new(), own_devices: false, channels: Vec::new(), listen_on: None, listen_second: None, second_when_off: true, stream: false, eq_saved: Vec::new(), second_mix: false, mixes: Vec::new(), voice_in_mixes: Vec::new(), clips_in_mixes: Vec::new() }
     }
 }
 
@@ -773,6 +798,8 @@ pub struct Now {
     pub mix_loud: Vec<(u32, f32)>,
     /// The chosen microphone is away and another stands in for it.
     pub mic_away: bool,
+    /// The chosen output is away or switched off: the name of the one listened on meanwhile.
+    pub ears_on: Option<String>,
     /// What plays into each channel right now, or did a moment ago: the
     /// channel's name, the program, and how loud it is (0 to 1). Only
     /// while the window is looking.
@@ -2146,11 +2173,46 @@ mod real {
         let mic = set.mic.as_ref().and_then(|id| mics().find(|endpoint| endpoint.id == *id)).or_else(|| last_mic.filter(|_| set.guard && set.mic.is_none()).and_then(|id| mics().find(|endpoint| endpoint.id == *id))).or_else(|| mics().find(|endpoint| endpoint.default)).or_else(|| mics().next());
         let mic_id = mic.map(|endpoint| endpoint.id.clone());
         let mic = mic.map(Capture::open).transpose().map_err(|why| format!("The microphone couldn't be used: {why}"))?;
-        // What the user listens on: the output they chose, or the one
-        // listened on before, or Windows' own choice; never one of
-        // Breakerbox's channels. Mic out works without.
-        let real = || found.iter().filter(|endpoint| endpoint.flow == Flow::Plays && !is_cable(endpoint) && !is_channel(endpoint, &set.channels));
-        let ears = [set.listen_on.as_ref(), last_ears].into_iter().flatten().find_map(|id| real().find(|endpoint| endpoint.id == *id)).or_else(|| real().find(|endpoint| endpoint.default)).or_else(|| real().next());
+        let (ears, ears_id, ears_alone, ears_note) = open_ears(set, found, last_ears, first_is_off(set, first_in(set, found)));
+        Ok(Open { mic, ears, mic_id, ears_id, ears_alone, ears_note })
+    }
+
+    /// The real outputs: never the cable's own end or one of Breakerbox's channels.
+    fn real_outs<'a>(set: &'a Set, found: &'a [Endpoint]) -> impl Iterator<Item = &'a Endpoint> {
+        found.iter().filter(|endpoint| endpoint.flow == Flow::Plays && !is_cable(endpoint) && !is_channel(endpoint, &set.channels))
+    }
+
+    /// Whether the chosen output is a wireless headset that says it is
+    /// switched off, where the user wants the second output used then.
+    /// `first`: Windows' name for the chosen output.
+    fn first_is_off(set: &Set, first: Option<&str>) -> bool {
+        if !set.second_when_off || set.listen_second.is_none() {
+            return false;
+        }
+        let Some(first) = first else { return false };
+        crate::headset::look().is_some_and(|headset| headset.battery == Some(breakerbox_gear::headset::Battery::Away) && super::same_headset(&headset.name, first))
+    }
+
+    /// Windows' name for the output the user chose, among the devices there are.
+    fn first_in<'a>(set: &Set, found: &'a [Endpoint]) -> Option<&'a str> {
+        found.iter().find(|endpoint| Some(&endpoint.id) == set.listen_on.as_ref()).map(|endpoint| endpoint.name.as_str())
+    }
+
+    /// Opens what the user listens on: the output they chose; while
+    /// that is away or switched off (`first_off`), their second choice;
+    /// or else the one listened on before, or Windows' own choice. Mic
+    /// out works without. With it: which one it is, whether it is held
+    /// for Breakerbox alone, and why not where that was asked for.
+    fn open_ears(set: &Set, found: &[Endpoint], last_ears: Option<&String>, first_off: bool) -> (Option<Render>, Option<String>, bool, Option<String>) {
+        let there: Vec<String> = real_outs(set, found).map(|endpoint| endpoint.id.clone()).collect();
+        // (One that is switched off is no stand-in for itself.)
+        let on = |endpoint: &&Endpoint| !(first_off && Some(&endpoint.id) == set.listen_on.as_ref());
+        let ears = super::listen_choice(set.listen_on.as_ref(), set.listen_second.as_ref(), &there, first_off)
+            .or(last_ears)
+            .and_then(|id| real_outs(set, found).filter(on).find(|endpoint| endpoint.id == *id))
+            .or_else(|| real_outs(set, found).filter(on).find(|endpoint| endpoint.default))
+            .or_else(|| real_outs(set, found).find(on))
+            .or_else(|| real_outs(set, found).next());
         let ears_id = ears.map(|endpoint| endpoint.id.clone());
         // Held alone where that is asked for and the device allows it; the usual way otherwise.
         let (mut ears_alone, mut ears_note) = (false, None);
@@ -2166,7 +2228,7 @@ mod real {
             }
             Render::open(endpoint).ok()
         });
-        Ok(Open { mic, ears, mic_id, ears_id, ears_alone, ears_note })
+        (ears, ears_id, ears_alone, ears_note)
     }
 
     /// Mic out, on a thread of its own for as long as the program runs.
@@ -2219,6 +2281,10 @@ mod real {
                 let (mut from_channel, mut turn) = (Vec::<i16>::new(), 0u32);
                 let mut own_failed = None::<Instant>;
                 let mut lookout = Lookout::default();
+                // The same for what the user listens on, and when that was last looked into.
+                let (mut ears_lookout, mut ears_checked, mut ears_again) = (Lookout::default(), Instant::now(), false);
+                // The devices there were when what is listened on was last opened.
+                let mut ears_there = None::<Vec<String>>;
                 let mut last_look = Instant::now();
                 let mut for_stream = Vec::<f32>::new();
                 // The user's own mixes, summed for the stretch at hand.
@@ -2275,6 +2341,8 @@ mod real {
                             if !wanted.on || wanted.mic != set.mic || wanted.own_devices != set.own_devices || wanted.listen_on != set.listen_on || wanted.listen_alone != set.listen_alone || wanted.mic_name != set.mic_name {
                                 open = None;
                             }
+                            // Another second choice: what is listened on is looked into anew.
+                            ears_again |= wanted.listen_second != set.listen_second || wanted.second_when_off != set.second_when_off;
                             // Kept once it has stood for a moment: a slider
                             // being dragged asks many times a second.
                             unsaved = Some(Instant::now());
@@ -2382,6 +2450,53 @@ mod real {
                     {
                         (open, looked) = (None, None);
                     }
+                    // What is listened on: on the second choice while the chosen
+                    // output is away or switched off, and back on the chosen one
+                    // when it returns. One that went away is opened again.
+                    let lost = open.as_ref().is_some_and(|devices| devices.ears.is_none());
+                    if open.is_some() && (ears_again || ears_checked.elapsed() >= Duration::from_millis(if lost { 300 } else { 1000 })) {
+                        ears_checked = Instant::now();
+                        crate::headset::closely(set.listen_on.is_some() && set.listen_second.is_some() && set.second_when_off);
+                        let using = open.as_ref().and_then(|devices| devices.ears_id.as_ref());
+                        let standing = !lost && set.listen_on.is_some() && using != set.listen_on.as_ref();
+                        // (Whether it is switched off is only asked while it is the one listened on, or stood in for.)
+                        let first_off = first_is_off(&set, state.outs.iter().find(|(id, _)| Some(id) == set.listen_on.as_ref()).map(|(_, name)| name.as_str()));
+                        let mut again = std::mem::take(&mut ears_again) || (!lost && !standing && first_off);
+                        if !lost {
+                            ears_there = None;
+                        }
+                        if (lost || standing) && let Some(mut there) = ears_lookout.look() {
+                            there.sort_unstable();
+                            // With nothing to listen on, another try is only worth it once the devices there are have changed.
+                            again |= (lost && ears_there.as_ref() != Some(&there)) || (!first_off && set.listen_on.as_ref().is_some_and(|id| there.contains(id)));
+                            ears_there = Some(there);
+                        }
+                        if again && let (Some(devices), Ok(found)) = (open.as_mut(), endpoints()) {
+                            let before = devices.ears_id.clone();
+                            // Let go of first: held alone, it couldn't be opened a second time.
+                            devices.ears = None;
+                            let (ears, id, alone, note) = open_ears(&set, &found, last_ears.as_ref(), first_is_off(&set, first_in(&set, &found)));
+                            (devices.ears, devices.ears_alone) = (ears, alone);
+                            (state.ears_alone, state.ears_note) = (alone, note);
+                            state.outs = real_outs(&set, &found).map(|endpoint| (endpoint.id.clone(), endpoint.name.clone())).collect();
+                            if devices.ears.is_some() {
+                                devices.ears_id = id;
+                            }
+                            if devices.ears_id != before || lost {
+                                let name = devices.ears_id.as_ref().filter(|_| devices.ears.is_some()).and_then(|id| found.iter().find(|endpoint| endpoint.id == *id)).map_or("nothing", |endpoint| endpoint.name.as_str());
+                                crate::log::say("sound", &format!("now listening on {name}{}", if first_off { " (the headset is switched off)" } else { "" }));
+                            }
+                        }
+                        state.ears_on = open
+                            .as_ref()
+                            .filter(|devices| devices.ears.is_some() && set.listen_on.is_some() && devices.ears_id != set.listen_on)
+                            .and_then(|devices| devices.ears_id.as_ref())
+                            .and_then(|id| state.outs.iter().find(|(has, _)| has == id))
+                            .map(|(_, name)| name.clone());
+                    }
+                    if open.is_none() {
+                        state.ears_on = None;
+                    }
                     if open.is_none() && looked.is_none_or(|at| at.elapsed() > Duration::from_secs(3)) {
                         looked = Some(Instant::now());
                         match endpoints() {
@@ -2393,6 +2508,8 @@ mod real {
                                 if set.on && open.is_none() {
                                     match open_all(&set, &found, last_ears.as_ref(), last_mic.as_ref()) {
                                         Ok(opened) => {
+                                            let named = |id: &Option<String>| id.as_ref().and_then(|id| found.iter().find(|endpoint| endpoint.id == *id)).map_or("none", |endpoint| endpoint.name.as_str());
+                                            crate::log::say("sound", &format!("on: microphone {}, listening on {}", named(&opened.mic_id), named(&opened.ears_id)));
                                             last_ears = opened.ears_id.clone().or(last_ears);
                                             last_mic = opened.mic_id.clone().or(last_mic);
                                             (state.ears_alone, state.ears_note) = (opened.ears_alone, opened.ears_note.clone());
@@ -2599,6 +2716,7 @@ mod real {
                         });
                         // A device that went away: let go, and opened again at the next look.
                         if let Err(why) = done {
+                            crate::log::say("sound", &format!("the devices were let go: {why}"));
                             (open, state.problem, looked) = (None, Some(why), None);
                         }
                     } else {
@@ -2610,6 +2728,9 @@ mod real {
                     state.reduced.resize(set.effects.len(), 0.0);
                     (state.check_recording, state.check_playing, state.check_seconds) = (check_recording, check_at.is_some(), check.len() as f32 / 2.0 / RATE as f32);
                     state.running = open.is_some();
+                    if let Some(problem) = &state.problem {
+                        crate::log::stands("sound", problem);
+                    }
                     crate::platform::SOUND_FLOWS.store(state.running, std::sync::atomic::Ordering::Relaxed);
                     state.playing = clips.len();
                     state.playing_at = clips
@@ -2649,7 +2770,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("breakerbox-unit-micout-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Set::load(&dir), Set::default());
-        let set = Set { on: true, mic: Some("wave".into()), level: 140, muted: true, hear_self: true, effects: vec![Effect { on: true, what: What::LowCut { hz: 120.0 } }], effects_on: false, listen_alone: false, mic_name: mic_named(), guard: true, clip_categories: Vec::new(), clips: vec![ClipSet { name: clip_name(Path::new(r"C:\Sounds\Air horn.wav")), path: r"C:\Sounds\Air horn.wav".into(), level: 60, press: Press::default(), ..ClipSet::plain() }], own_devices: true, channels: Vec::new(), listen_on: None, stream: false, eq_saved: vec![("Mine".to_string(), breakerbox_audio::effects::eq_presets().remove(1).1)], second_mix: false, mixes: Vec::new(), voice_in_mixes: Vec::new(), clips_in_mixes: Vec::new() };
+        let set = Set { on: true, mic: Some("wave".into()), level: 140, muted: true, hear_self: true, effects: vec![Effect { on: true, what: What::LowCut { hz: 120.0 } }], effects_on: false, listen_alone: false, mic_name: mic_named(), guard: true, clip_categories: Vec::new(), clips: vec![ClipSet { name: clip_name(Path::new(r"C:\Sounds\Air horn.wav")), path: r"C:\Sounds\Air horn.wav".into(), level: 60, press: Press::default(), ..ClipSet::plain() }], own_devices: true, channels: Vec::new(), listen_on: None, listen_second: None, second_when_off: true, stream: false, eq_saved: vec![("Mine".to_string(), breakerbox_audio::effects::eq_presets().remove(1).1)], second_mix: false, mixes: Vec::new(), voice_in_mixes: Vec::new(), clips_in_mixes: Vec::new() };
         set.save(&dir);
         assert_eq!(Set::load(&dir), set);
         assert_eq!(clip_name(Path::new("sounds/Air horn.wav")), "Air horn");
@@ -3065,6 +3186,25 @@ mod tests {
         }
         println!("TWO at the end: given {given}; took {} and {}", took[0], took[1]);
         assert!(took.iter().all(|took| *took * 100 >= given * 98), "an output took under 98 % of the sound");
+    }
+
+    #[test]
+    fn the_second_output_stands_in_while_the_first_is_away_or_switched_off() {
+        let (phones, speakers, screen) = ("phones".to_string(), "speakers".to_string(), "screen".to_string());
+        let all = [phones.clone(), speakers.clone(), screen.clone()];
+        assert_eq!(listen_choice(Some(&phones), Some(&speakers), &all, false), Some(&phones));
+        assert_eq!(listen_choice(Some(&phones), Some(&speakers), &all[1..], false), Some(&speakers), "unplugged");
+        assert_eq!(listen_choice(Some(&phones), Some(&speakers), &all, true), Some(&speakers), "switched off");
+        // Neither there, or nothing chosen: Windows' own.
+        assert_eq!(listen_choice(Some(&phones), Some(&speakers), &all[2..], false), None);
+        assert_eq!(listen_choice(Some(&phones), None, &all[1..], false), None);
+        assert_eq!(listen_choice(None, Some(&speakers), &all, false), None);
+        // A headset and its output are matched by the model's name, not the maker's.
+        assert!(same_headset("SteelSeries Arctis Nova 7", "Headphones (Arctis Nova 7 Game)"));
+        assert!(same_headset("Logitech G633, G635, G733, G933 or G935", "Speakers (G733 Gaming Headset)"));
+        assert!(same_headset("HyperX Cloud II Wireless", "Speakers (HyperX Cloud II Wireless)"));
+        assert!(!same_headset("SteelSeries Arctis Nova 7", "Speakers (SteelSeries Sonar - Gaming)") && !same_headset("Corsair Void or HS70", "Speakers (Realtek(R) Audio)"));
+        assert!(!same_headset("Logitech G PRO", "Speakers (Logitech G560 Gaming Speaker)"), "PRO alone says too little");
     }
 
     #[test]

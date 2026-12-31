@@ -18,6 +18,10 @@ pub fn words_of(holder: &str) -> Option<(&'static [&'static str], &'static [&'st
         "NZXT CAM" => (&["nzxt cam"], &["nzxt"]),
         "Stream Deck" => (&["streamdeck", "stream deck"], &[]),
         "OpenRGB" => (&["openrgb"], &["openrgb"]),
+        "Razer Synapse" => (&["razer"], &["razer"]),
+        "SteelSeries GG" => (&["steelseriesgg", "steelseriesengine"], &["steelseries"]),
+        "HyperX NGENUITY" => (&["ngenuity"], &["ngenuity"]),
+        "DS4Windows" => (&["ds4windows"], &[]),
         "SignalRGB" => (&["signalrgb"], &["signalrgb"]),
         _ => return None,
     })
@@ -69,7 +73,7 @@ mod tests {
 
     #[test]
     fn only_apps_breakerbox_names_can_be_closed_and_never_an_anti_cheat() {
-        for app in ["iCUE", breakerbox_devices::ICUE_SERVICE, "G HUB", "Wave Link", "Camera Hub", "OpenRGB", "SignalRGB"] {
+        for app in ["iCUE", breakerbox_devices::ICUE_SERVICE, "G HUB", "Wave Link", "Camera Hub", "OpenRGB", "SignalRGB", "Razer Synapse", "SteelSeries GG", "HyperX NGENUITY", "DS4Windows"] {
             assert!(words_of(app).is_some(), "{app}");
         }
         for other in ["vgc.exe", "Riot Vanguard", "explorer.exe", "", "BEService"] {

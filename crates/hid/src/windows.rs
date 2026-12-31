@@ -2,6 +2,9 @@
 
 use crate::path_matches;
 use breakerbox_link::{Transport, TransportError};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList,
     SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
@@ -144,9 +147,27 @@ pub struct Listed {
 
 /// Every HID device Windows has, with what it is. Each is opened without
 /// the right to read or write, so nothing it does is disturbed and
-/// nothing is sent to it but the question for its name.
+/// nothing is sent to it but the question for its name, once: this list
+/// is gone through every few seconds, and a device isn't bothered with the
+/// same question again until it has been unplugged.
 pub fn list() -> Vec<Listed> {
-    paths(|_| true, false).into_iter().filter_map(|path| described(&path)).collect()
+    static KNOWN: Mutex<BTreeMap<String, (Listed, u8)>> = Mutex::new(BTreeMap::new());
+    let here = paths(|_| true, false);
+    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    known.retain(|path, _| here.contains(path));
+    here.into_iter()
+        .filter_map(|path| {
+            /// One that gives no name (it may only just be plugged in) is asked this often.
+            const TRIES: u8 = 3;
+            let asked = known.get(&path).map_or(0, |(_, asked)| *asked);
+            if let Some((one, _)) = known.get(&path).filter(|(one, asked)| !one.name.is_empty() || *asked >= TRIES) {
+                return Some(one.clone());
+            }
+            let one = described(&path)?;
+            known.insert(path, (one.clone(), asked + 1));
+            Some(one)
+        })
+        .collect()
 }
 
 fn described(path: &str) -> Option<Listed> {

@@ -476,8 +476,8 @@ fn find_on_usb(services: Services) -> Result<Phone, String> {
 /// started with Breakerbox's rights.
 fn start_android_service() {
     #[cfg(windows)]
-    for folder in ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os) {
-        let program = PathBuf::from(folder).join(r"DroidCam\adb\adb.exe");
+    for folder in breakerbox_install::program_folders() {
+        let program = folder.join(r"DroidCam\adb\adb.exe");
         if program.is_file() {
             use std::os::windows::process::CommandExt;
             /// CREATE_NO_WINDOW

@@ -23,6 +23,10 @@ pub enum Motion {
     Breathing,
     /// Lights coming on here and there in the first color and fading.
     Rain,
+    /// The colors on the screen, each light by where it sits; the colors aren't used.
+    Screen,
+    /// The first color where a key is pressed, fading within a turn.
+    Keys,
 }
 
 /// One layer. Whole numbers throughout, so two can be told apart exactly.
@@ -114,9 +118,28 @@ pub fn color(layer: &Layer, seconds: f32, across: f32) -> [u8; 4] {
             let falls = scattered(across, own.floor() as u32) < 0.34;
             faded(first, if falls { 1.0 - own.rem_euclid(1.0) } else { 0.0 })
         }
+        // Without a whole place: as a light in the middle that isn't on a keyboard (see `color_on`).
+        Motion::Screen => crate::live::screen_at(across, 0.5).map_or([0, 0, 0, 0], |[red, green, blue]| [red, green, blue, 255]),
+        Motion::Keys => faded(first, crate::live::glow(None, layer.millis as f32 / 1000.0)),
     };
     let bright = f32::from(layer.brightness.min(100)) / 100.0;
     [(f32::from(lit[0]) * bright) as u8, (f32::from(lit[1]) * bright) as u8, (f32::from(lit[2]) * bright) as u8, lit[3]]
+}
+
+/// One layer's color for a light whose whole place is known.
+pub fn color_on(layer: &Layer, seconds: f32, at: Spot) -> [u8; 4] {
+    let bright = f32::from(layer.brightness.min(100)) / 100.0;
+    let dimmed = |[red, green, blue, solid]: [u8; 4]| [(f32::from(red) * bright) as u8, (f32::from(green) * bright) as u8, (f32::from(blue) * bright) as u8, solid];
+    match layer.motion {
+        // Nothing of this layer until the screen has been looked at.
+        Motion::Screen => crate::live::screen_at(at.across, at.down).map_or([0, 0, 0, 0], |[red, green, blue]| dimmed([red, green, blue, 255])),
+        Motion::Keys => {
+            let [red, green, blue, solid] = layer.colors.first().map_or([255, 255, 255, 255], |(_, color)| *color);
+            let lit = crate::live::glow(at.keys, layer.millis as f32 / 1000.0);
+            dimmed([red, green, blue, (f32::from(solid) * lit).round() as u8])
+        }
+        _ => color(layer, seconds, if layer.down { at.down } else { at.across }),
+    }
 }
 
 /// What a stack of layers comes to for one light: the first layer is the
@@ -145,7 +168,7 @@ pub fn stack_any(layers: &[Layer], names: &[&str], seconds: f32, at: impl Into<S
     for layer in layers.iter().rev().filter(|layer| layer.on && (layer.covers.is_empty() || layer.covers.iter().any(|covered| names.contains(&covered.as_str()))) && !layer.but.iter().any(|not| names.contains(&not.as_str()))) {
         let over = match &layer.own {
             Some(own) => own::color(layer, own, seconds, at, own::share_now(own)),
-            None => color(layer, seconds, if layer.down { at.down } else { at.across }),
+            None => color_on(layer, seconds, at),
         };
         let share = f32::from(over[3]) / 255.0;
         let under = seen.unwrap_or([0.0; 3]);

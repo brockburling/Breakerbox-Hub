@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
-    FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData,
+    FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon, FOLDERID_ProgramFilesX86, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData,
     KF_FLAG_DEFAULT, SHGetKnownFolderPath,
 };
 use windows::core::GUID;
@@ -74,6 +74,11 @@ pub fn program_files() -> io::Result<PathBuf> {
 /// without Windows' permission.
 pub fn common_files() -> io::Result<PathBuf> {
     known_folder(&FOLDERID_ProgramFilesCommon)
+}
+
+/// The folders for programs, asked of Windows itself for the same reason.
+pub fn program_folders() -> Vec<PathBuf> {
+    [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86].into_iter().filter_map(|folder| known_folder(folder).ok()).collect()
 }
 
 /// The folder and version of a Breakerbox that Setup installed earlier,

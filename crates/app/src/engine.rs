@@ -399,6 +399,8 @@ pub(crate) fn layers_of(lighting: &Lighting) -> Vec<breakerbox_cooling::layers::
                 LayerMotion::Rainbow => Motion::Rainbow,
                 LayerMotion::Breathing => Motion::Breathing,
                 LayerMotion::Rain => Motion::Rain,
+                LayerMotion::Screen => Motion::Screen,
+                LayerMotion::Keys => Motion::Keys,
             },
             colors: layer.colors.clone(),
             millis: layer.millis,
@@ -461,6 +463,30 @@ pub(crate) fn by_sound(lighting: &Lighting) -> bool {
     !lighting.off && lighting.made().any(|own| own.follow == breakerbox_core::OwnFollow::Sound)
 }
 
+/// Whether anything lit goes by what the screen shows, or by the keys pressed.
+pub(crate) fn by_screen(lighting: &Lighting) -> bool {
+    use breakerbox_core::LayerMotion;
+    !lighting.off && ((lighting.own.is_none() && lighting.effect == LightEffect::Screen) || lighting.layers.iter().any(|layer| layer.on && layer.own.is_none() && layer.motion == LayerMotion::Screen))
+}
+
+pub(crate) fn by_keys(lighting: &Lighting) -> bool {
+    use breakerbox_core::LayerMotion;
+    !lighting.off && ((lighting.own.is_none() && lighting.effect == LightEffect::Keys) || lighting.layers.iter().any(|layer| layer.on && layer.own.is_none() && layer.motion == LayerMotion::Keys))
+}
+
+/// Has the screen and the keys watched for as long as a light goes by them.
+pub(crate) fn heed(lighting: &Lighting) {
+    if by_sound(lighting) {
+        crate::soundlight::heed();
+    }
+    if by_screen(lighting) {
+        crate::screenlight::heed();
+    }
+    if by_keys(lighting) {
+        crate::keylight::heed();
+    }
+}
+
 /// Where the lights that aren't fans or keys sit in the picture of the case, across and down.
 pub(crate) fn light_place(key: &str) -> (f32, f32) {
     match key {
@@ -481,6 +507,8 @@ pub(crate) fn effect_of(effect: LightEffect) -> breakerbox_cooling::Effect {
         LightEffect::Wave => breakerbox_cooling::Effect::Wave,
         LightEffect::Pulse => breakerbox_cooling::Effect::Pulse,
         LightEffect::Watercolor => breakerbox_cooling::Effect::Watercolor,
+        LightEffect::Screen => breakerbox_cooling::Effect::Screen,
+        LightEffect::Keys => breakerbox_cooling::Effect::Keys,
     }
 }
 
@@ -496,7 +524,8 @@ fn lights_every(lighting: &Lighting) -> Option<Duration> {
     let moving = lighting.effect != LightEffect::Steady || lighting.made().next().is_some() || lighting.layers.iter().any(|layer| layer.on && layer.motion != breakerbox_core::LayerMotion::Steady);
     let board = crate::boardlights::here();
     if moving && (lighting.card || lighting.memory || lighting.strips || lighting.keyboard || board) {
-        Some(LIGHTS_PAINT)
+        // A key lights up the moment it is pressed, not a tenth of a second later.
+        Some(if by_keys(lighting) { LIGHTS_PAINT / 2 } else { LIGHTS_PAINT })
     } else {
         (lighting.card || lighting.memory || lighting.strips || lighting.keyboard || lighting.mat || board).then_some(LIGHTS_ROUND)
     }
@@ -593,7 +622,10 @@ pub fn spawn_all(
                 cpu_smoothed.1 = Instant::now();
                 cpu_smoothed.0.push(reading.celsius, since)
             });
-            cooler.round(true, holder(Maker::Corsair, Kind::Hub, &lister.running()), settings, &Reads { gpu, cpu, load: None })
+            let _round = crate::log::doing("a round of the fans", Duration::from_secs(2));
+            let cooling = cooler.round(true, holder(Maker::Corsair, Kind::Hub, &lister.running()), settings, &Reads { gpu, cpu, load: None });
+            crate::log::stands("cooling", &format!("{:?}, {} fans and pumps", cooling.state, cooling.fans.len()));
+            cooling
         };
         // How the lights off the hub last stood, and who had them when
         // that was last looked into (not worth doing many times a second).
@@ -641,7 +673,6 @@ pub fn spawn_all(
             // with the effect; `across` is where it sits in the picture.
             let color_of = |key: &str| {
                 let at = light_place(key);
-                let across = at.0;
                 if dark {
                     return [0, 0, 0];
                 }
@@ -649,7 +680,7 @@ pub fn spawn_all(
                 if let Some(layered) = breakerbox_cooling::layers::stack(&layers, key, began.elapsed().as_secs_f32(), at) {
                     return dimmed(layered, lighting.brightness);
                 }
-                dimmed(breakerbox_cooling::effects::color_at(effect_of(lighting.effect), own_or_all(lighting, key), began.elapsed().as_secs_f32(), across, speed), lighting.brightness)
+                dimmed(breakerbox_cooling::effects::color_on(effect_of(lighting.effect), own_or_all(lighting, key), began.elapsed().as_secs_f32(), at.into(), speed), lighting.brightness)
             };
             if let Some(card) = card.as_mut() {
                 *card_now.borrow_mut() = Some(card.round(lighting.card.then(|| color_of(breakerbox_core::LIGHT_CARD)), held.card.as_deref()));
@@ -666,14 +697,21 @@ pub fn spawn_all(
                 // In layers, each key is a light of its own, at its own
                 // place across the keyboard: covered by itself or with
                 // the whole keyboard, so a wave runs across the keys.
-                if !dark && layers.iter().any(|layer| layer.on) {
+                // The screen's colors and the keys pressed differ from key to key as well.
+                let each_key = lighting.own.is_none() && matches!(lighting.effect, LightEffect::Screen | LightEffect::Keys);
+                if !dark && (each_key || layers.iter().any(|layer| layer.on)) {
                     use breakerbox_keyboard::layout::{K70_PRO, SIZE};
                     for key in K70_PRO {
                         let name = key_light(key.light);
-                        let at = ((key.x + key.wide / 2.0) / SIZE.0, (key.y + key.high / 2.0) / SIZE.1);
-                        if let Some(layered) = breakerbox_cooling::layers::stack_any(&layers, &[breakerbox_core::LIGHT_KEYBOARD, &name], began.elapsed().as_secs_f32(), at) {
+                        let at = breakerbox_cooling::own::Spot::on_keyboard(((key.x + key.wide / 2.0) / SIZE.0, (key.y + key.high / 2.0) / SIZE.1), K70_PRO.len());
+                        let seconds = began.elapsed().as_secs_f32();
+                        let shown = breakerbox_cooling::layers::stack_any(&layers, &[breakerbox_core::LIGHT_KEYBOARD, &name], seconds, at).or_else(|| {
+                            let base = lighting.each.get(&name).copied().unwrap_or_else(|| own_or_all(lighting, breakerbox_core::LIGHT_KEYBOARD));
+                            each_key.then(|| breakerbox_cooling::effects::color_on(effect_of(lighting.effect), base, seconds, at, speed))
+                        });
+                        if let Some(shown) = shown {
                             own.retain(|(light, _)| *light != key.light);
-                            own.push((key.light, dimmed(layered, lighting.brightness)));
+                            own.push((key.light, dimmed(shown, lighting.brightness)));
                         }
                     }
                 }
@@ -809,10 +847,8 @@ pub fn spawn_all(
                     Ok(command) => command,
                     Err(RecvTimeoutError::Timeout) => {
                         let now = Instant::now();
-                        // Someone listens to how loud the PC is only while a light goes by it.
-                        if by_sound(&saved.lighting) {
-                            crate::soundlight::heed();
-                        }
+                        // Someone listens to how loud the PC is, or looks at the screen or the keys, only while a light goes by it.
+                        heed(&saved.lighting);
                         // A find by speed ends by itself, and at once if
                         // the processor or the graphics card gets hot
                         // with the other fans held down.

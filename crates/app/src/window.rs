@@ -22,12 +22,15 @@ mod apps;
 #[cfg(debug_assertions)]
 mod film;
 mod controller;
+mod gallery;
 mod headset;
 mod maker;
 mod outputs;
 mod backups;
 mod changes;
+mod netlights;
 mod profiles;
+mod quiet;
 mod phones;
 mod voice;
 mod welcome;
@@ -136,6 +139,9 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Memory => "Memory",
         Kind::Graphics => "Graphics card",
         Kind::Audio => "Sound",
+        Kind::Headset => "Headset",
+        Kind::Controller => "Controller",
+        Kind::Deck => "Button deck",
         Kind::Other => "Device",
     }
 }
@@ -250,13 +256,12 @@ pub fn run(engine: Arc<Engine>, tray: Option<Rc<Tray>>, only: Rc<Only>, instance
         platform::beat(
             Duration::from_millis(250),
             Box::new(move || {
-                // Once a second the tray icon is told what is over its
-                // temperature warning, so it says so with the window shut.
+                // Once a second the tray icon is told what to say when it is pointed at.
                 beats = beats.wrapping_add(1);
                 if beats.is_multiple_of(4)
-                    && let (Some(tray), Reply::Cooling(cooling)) = (tray.as_ref(), engine.ask(Request::Cooling))
+                    && let Some(tray) = tray.as_ref()
                 {
-                    tray.say(&cooling.over.iter().map(|over| over.says()).collect::<Vec<_>>());
+                    tray.say(&crate::notices::lines());
                 }
                 let asked = asked_of(tray.as_ref().and_then(|tray| tray.poll()), only.asked());
                 if crate::profiles::waiting() {
@@ -318,10 +323,13 @@ pub fn run(engine: Arc<Engine>, tray: Option<Rc<Tray>>, only: Rc<Only>, instance
         // is asked for, so no camera's light comes on until its page is shown.
         panel.cameras = panel.cams.look();
     }
-    let opened = eframe::run_native(
+    let shown = Rc::new(Cell::new(false));
+    let is_shown = shown.clone();
+    let opened = quiet::run(
         breakerbox_core::NAME,
         options,
         Box::new(move |creation| {
+            is_shown.set(true);
             look::install_fonts(&creation.egui_ctx);
             *window.borrow_mut() = Some(creation.egui_ctx.clone());
             crate::changes::window(Some(creation.egui_ctx.clone()));
@@ -331,7 +339,7 @@ pub fn run(engine: Arc<Engine>, tray: Option<Rc<Tray>>, only: Rc<Only>, instance
     drop(pulse);
     crate::changes::window(None);
     engine.watch(false);
-    if let Err(err) = opened {
+    if let Err(err) = opened.and_then(|()| if shown.get() { Ok(()) } else { Err("Windows gave no picture to draw in".to_string()) }) {
         eprintln!("Breakerbox: the window couldn't open: {err}");
     }
     after.get()
@@ -542,6 +550,7 @@ struct Panel {
     backups: backups::Backups,
     changes: changes::Changes,
     profiles: profiles::Shown,
+    network: netlights::Shown,
     /// How often something had been set from elsewhere when this last read it all again.
     turned: u64,
     logo: Option<egui::TextureHandle>,
@@ -580,6 +589,7 @@ impl Panel {
             backups: backups::Backups::default(),
             changes: changes::Changes::default(),
             profiles: profiles::Shown::load(&dir),
+            network: netlights::Shown::default(),
             turned: crate::hands::TURNED.load(std::sync::atomic::Ordering::Relaxed),
             stored: theme,
             scale_edit: theme.ui_scale,
@@ -724,7 +734,17 @@ impl Panel {
         // A film has temperatures of its own.
         #[cfg(debug_assertions)]
         let said = Heard { sensors: if self.film.is_some() { Reply::Error { message: String::new() } } else { said.sensors }, ..said };
-        if let Reply::Devices(devices) = said.devices {
+        // (`BREAKERBOX_SHOTS_OTHERS`: a picture of a PC with only other brands' gear.)
+        let bare = self.shots.is_some() && std::env::var_os("BREAKERBOX_SHOTS_OTHERS").is_some();
+        if bare {
+            self.everything_plugged = false;
+            (self.cooling, self.devices) = (Cooling::only(CoolingState::Off), Vec::new());
+            self.cooling.lighting.effect = LightEffect::Rainbow;
+            self.picked = crate::desk::look().first().map(|gear| gear.key.clone());
+        }
+        if let Reply::Devices(devices) = said.devices
+            && !bare
+        {
             self.devices = devices;
         }
         if let Reply::Sensors(readings) = said.sensors {
@@ -936,6 +956,22 @@ impl Panel {
     /// Whether a device with these numbers is plugged in.
     fn plugged(&self, vid: u16, pid: u16) -> bool {
         self.everything_plugged || self.devices.iter().any(|device| device.vid == vid && device.pid == pid)
+    }
+
+    /// Takes in how stopping or starting a lighting service went, once it
+    /// is over. Asked wherever the card is drawn: it sits on Home as well
+    /// as on the Lighting page, and on Home it used to say "Working…" for
+    /// good, since only the Lighting page ever looked.
+    fn other_lights_heard(&mut self) {
+        // One that ended without a word (its thread is gone) is over too.
+        let done = match self.others_job.as_ref().map(|job| job.try_recv()) {
+            Some(Ok(done)) => done,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Err("That didn't finish.".to_string()),
+            _ => return,
+        };
+        self.others_job = None;
+        self.others_note = done.err().unwrap_or_default();
+        self.others = if self.shots.is_some() { std::mem::take(&mut self.others) } else { crate::other_lights::look() };
     }
 
     /// Stops or starts other makers' lighting services. Windows may ask
@@ -1228,8 +1264,6 @@ impl Panel {
         self.edit = Some(preset);
     }
 
-    /// Lighting: the case with everything that lights up where it sits,
-    /// and beside it the colour of whatever is picked.
     /// The apps that have any of the lights right now, each once.
     fn light_holders(&self) -> Vec<String> {
         let desk = [&self.cooling.strips, &self.cooling.keyboard, &self.cooling.mat].into_iter().flatten().map(|light| &light.state);
@@ -1241,12 +1275,15 @@ impl Panel {
         if let CoolingState::HeldBy(app) = &self.cooling.state {
             apps.push(app.clone());
         }
+        apps.extend(crate::desk::look().into_iter().filter_map(|gear| gear.held_by.map(str::to_string)));
         apps.retain(|app| crate::closing::words_of(app).is_some());
         apps.sort_unstable();
         apps.dedup();
         apps
     }
 
+    /// Lighting: the case with everything that lights up where it sits,
+    /// and beside it the color of whatever is picked.
     fn lighting_page(&mut self, ui: &mut egui::Ui, l: &Look) {
         let mut lights = self.lights.take().unwrap_or_else(|| self.cooling.lighting.clone());
         // Another maker's app that has any of the lights: a button to close it.
@@ -1254,7 +1291,7 @@ impl Panel {
             close_offer(ui, l, &app, &self.closing);
         }
         // NZXT's lights are gear of their own, not one fan's, and those of a fan on the motherboard are the board's.
-        let fans: Vec<FanInfo> = self.cooling.fans.iter().filter(|fan| ![crate::nzxtfans::NZXT, crate::boardfans::BOARD].iter().any(|start| fan.serial.starts_with(start))).cloned().collect();
+        let fans: Vec<FanInfo> = self.cooling.fans.iter().filter(|fan| !crate::nzxtfans::on_box(&fan.serial) && !fan.serial.starts_with(crate::boardfans::BOARD)).cloned().collect();
         let serials: Vec<String> = fans.iter().filter(|fan| !fan.pump).map(|fan| fan.serial.clone()).collect();
         // Where each fan sits across the case goes with the lights, for
         // effects that move across it.
@@ -1264,31 +1301,39 @@ impl Panel {
             self.layout.save(&self.dir);
         }
         // Something picked that is no longer there is let go of.
-        let gone = |picked: &String| if picked == CARD { self.cooling.card.is_none() } else if picked == MEMORY { self.cooling.memory.is_none() } else if picked == STRIPS { self.cooling.strips.is_none() } else if picked == BOARD { crate::boardlights::look().is_none() } else { !fans.iter().any(|fan| &fan.serial == picked) && !self.layout.places.contains_key(picked) };
-        if let Some(done) = self.others_job.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.others_job = None;
-            self.others_note = done.err().unwrap_or_default();
-            self.others = if self.shots.is_some() { std::mem::take(&mut self.others) } else { crate::other_lights::look() };
-        }
+        let device = self.picked.as_ref().is_some_and(|picked| self.device_there(picked, &lights));
+        let gone = |picked: &String| if device { false } else if picked == CARD { self.cooling.card.is_none() } else if picked == MEMORY { self.cooling.memory.is_none() } else if picked == STRIPS { self.cooling.strips.is_none() } else if picked == BOARD { crate::boardlights::look().is_none() } else { !fans.iter().any(|fan| &fan.serial == picked) && !self.layout.places.contains_key(picked) };
         if self.picked.as_ref().is_some_and(gone) {
             self.picked = None;
         }
         // The page's own tabs, at the left like the Sound page's.
+        // With nothing in the case to light, the devices that do light up are shown instead of an empty case.
+        let in_case = self.lit_in_case(fans.len(), &lights);
+        self.arranging &= in_case;
+        if in_case {
         ui.horizontal(|ui| {
             for (arranging, name) in [(false, "Colors"), (true, "Arrange")] {
                 ui.selectable_value(&mut self.arranging, arranging, name);
             }
-            if self.cooling.state != CoolingState::InCharge {
+            // (Only where there are fans with lights of their own: those on Corsair's hub.)
+            if self.cooling.state != CoolingState::InCharge && (self.plugged(0x1B1C, 0x0C3F) || !fans.is_empty()) {
                 ui.label(RichText::new("Turn on Fan control on the Cooling page to see fan colors.").color(l.second));
             }
         });
         ui.add_space(8.0);
+        }
         let room = ui.available_size();
         let beside = room.x >= 860.0;
         let wide = if beside { room.x - SIDE - 14.0 } else { room.x }.floor();
         let high = (wide * case::HIGH / case::WIDE).min(if beside { room.y.max(360.0) } else { 520.0 }).floor();
+        // Above the settings, the devices take the room they need and no more.
+        let high = if in_case || beside { high } else { self.gallery_height(&lights, wide) };
         let draw = |panel: &mut Self, ui: &mut egui::Ui, lights: &mut Lighting| {
-            panel.case_view(ui, l, &fans, lights, Vec2::new(wide, high));
+            if in_case {
+                panel.case_view(ui, l, &fans, lights, Vec2::new(wide, high));
+            } else {
+                panel.gallery(ui, l, lights, Vec2::new(wide, high));
+            }
         };
         if beside {
             ui.horizontal_top(|ui| {
@@ -1372,7 +1417,7 @@ impl Panel {
             let names: &[&str] = if matches!(serial, CARD | STRIPS | MEMORY | BOARD) { &[serial] } else { &[serial, breakerbox_core::LIGHT_HUB] };
             // Under the layers, the effect chosen for everything, moving as it does on the lights themselves.
             let base = *own.unwrap_or(&lights.all);
-            let [r, g, b] = breakerbox_cooling::layers::stack_any(&layers, names, moment, spot).unwrap_or_else(|| breakerbox_cooling::effects::color_at(crate::engine::effect_of(lights.effect), base, moment, across, lights.speed));
+            let [r, g, b] = breakerbox_cooling::layers::stack_any(&layers, names, moment, spot).unwrap_or_else(|| breakerbox_cooling::effects::color_on(crate::engine::effect_of(lights.effect), base, moment, spot, lights.speed));
             Color32::from_rgb(r, g, b)
         };
         let shown = |own: Option<&[u8; 3]>, serial: &str| shown_at(own, serial, None);
@@ -1560,7 +1605,7 @@ impl Panel {
     /// layer's own effect, colors, pace and what it covers.
     fn layers_part(&mut self, ui: &mut egui::Ui, l: &Look, fans: &[FanInfo], lights: &mut Lighting) {
         use breakerbox_core::{LayerMotion, LightLayer};
-        const MOTIONS: [(LayerMotion, &str); 7] = [(LayerMotion::Steady, "Steady"), (LayerMotion::Gradient, "Gradient"), (LayerMotion::Wave, "Wave"), (LayerMotion::Shift, "Color shift"), (LayerMotion::Rainbow, "Rainbow"), (LayerMotion::Breathing, "Breathing"), (LayerMotion::Rain, "Rain")];
+        const MOTIONS: [(LayerMotion, &str); 9] = [(LayerMotion::Steady, "Steady"), (LayerMotion::Gradient, "Gradient"), (LayerMotion::Wave, "Wave"), (LayerMotion::Shift, "Color shift"), (LayerMotion::Rainbow, "Rainbow"), (LayerMotion::Breathing, "Breathing"), (LayerMotion::Rain, "Rain"), (LayerMotion::Screen, "Screen colors"), (LayerMotion::Keys, "Key presses")];
         const MOST: usize = 24;
         caption(ui, l, "LAYERS");
         let mut act: Option<(usize, i8)> = None;
@@ -1611,10 +1656,11 @@ impl Panel {
                     for (motion, name) in MOTIONS {
                         if ui.button(name).clicked() {
                             let colors = match motion {
-                                LayerMotion::Steady | LayerMotion::Breathing | LayerMotion::Rain => vec![(0, [lights.all[0], lights.all[1], lights.all[2], 255])],
+                                LayerMotion::Steady | LayerMotion::Breathing | LayerMotion::Rain | LayerMotion::Screen => vec![(0, [lights.all[0], lights.all[1], lights.all[2], 255])],
+                                LayerMotion::Keys => vec![(0, [255, 255, 255, 255])],
                                 _ => vec![(0, [0, 120, 255, 255]), (500, [255, 0, 200, 255]), (1000, [0, 120, 255, 255])],
                             };
-                            lights.layers.insert(0, LightLayer { name: name.to_string(), on: true, covers: Vec::new(), motion, colors, millis: 4000, brightness: 100, reverse: false, width: 100, down: false, own: None });
+                            lights.layers.insert(0, LightLayer { name: name.to_string(), on: true, covers: Vec::new(), motion, colors, millis: if motion == LayerMotion::Keys { 700 } else { 4000 }, brightness: 100, reverse: false, width: 100, down: false, own: None });
                             self.layer_picked = Some(0);
                             ui.close();
                         }
@@ -1660,7 +1706,22 @@ impl Panel {
                     ui.selectable_value(&mut layer.motion, motion, name);
                 }
             });
-            if layer.motion != LayerMotion::Rainbow {
+            match layer.motion {
+                LayerMotion::Screen => {
+                    ui.label(RichText::new("Each light takes the color of the part of your main screen it sits in front of.").color(l.dim));
+                }
+                LayerMotion::Keys => {
+                    ui.label(RichText::new("Lights up where you press a key, and fades. Lights that aren't on a keyboard flash with every key press. Breakerbox only learns where a key sits, never which key was pressed.").color(l.dim));
+                }
+                _ => {}
+            }
+            if layer.motion == LayerMotion::Keys {
+                // One color: what a pressed key lights up in.
+                if let Some((_, color)) = layer.colors.first_mut() {
+                    ui.color_edit_button_srgba_unmultiplied(color);
+                }
+                layer.colors.truncate(1);
+            } else if !matches!(layer.motion, LayerMotion::Rainbow | LayerMotion::Screen) {
                 // Its colors, in order; each can be made see-through.
                 let mut gone = None;
                 let count = layer.colors.len();
@@ -1690,7 +1751,12 @@ impl Panel {
                     }
                 }
         }
-        if layer.motion != LayerMotion::Steady {
+        if layer.motion == LayerMotion::Keys {
+            let mut seconds = (layer.millis as f32 / 1000.0).clamp(0.2, 3.0);
+            if ui.add(egui::Slider::new(&mut seconds, 0.2..=3.0).fixed_decimals(1).suffix(" s").text("fade")).changed() {
+                layer.millis = (seconds * 1000.0).round() as u32;
+            }
+        } else if !matches!(layer.motion, LayerMotion::Steady | LayerMotion::Screen) {
             let mut seconds = layer.millis as f32 / 1000.0;
             if ui.add(egui::Slider::new(&mut seconds, 0.5..=30.0).logarithmic(true).fixed_decimals(1).suffix(" s").text("a turn")).changed() {
                 layer.millis = (seconds * 1000.0).round() as u32;
@@ -1707,13 +1773,25 @@ impl Panel {
         }
         // What it covers: everything, or the things ticked.
         let mut all = layer.covers.is_empty();
-        let mut things: Vec<(String, String)> = vec![(breakerbox_core::LIGHT_HUB.to_string(), "Everything on the hub".to_string())];
+        let mut things: Vec<(String, String)> = Vec::new();
+        if !fans.is_empty() {
+            things.push((breakerbox_core::LIGHT_HUB.to_string(), "Everything on the hub".to_string()));
+        }
         // One ring of every fan, where the rings are told apart (a second color is on).
         if lights_first_ring > 0 {
             things.extend([(breakerbox_core::LIGHT_RING_FIRST, "Fans' first ring"), (breakerbox_core::LIGHT_RING_OTHER, "Fans' other ring")].map(|(key, name)| (key.to_string(), name.to_string())));
         }
         things.extend(fans.iter().map(|fan| (fan.serial.clone(), fan_title(fan))));
-        things.extend([(breakerbox_core::LIGHT_BOARD, "Motherboard"), (breakerbox_core::LIGHT_CARD, "Graphics card"), (breakerbox_core::LIGHT_MEMORY, "Memory"), (breakerbox_core::LIGHT_STRIPS, "Light strips"), (breakerbox_core::LIGHT_KEYBOARD, "Keyboard"), (breakerbox_core::LIGHT_MAT, "Mouse mat")].map(|(key, name)| (key.to_string(), name.to_string())));
+        // What this PC has; and what isn't there now but is covered already, so it can still be unticked.
+        let rest = [
+            (breakerbox_core::LIGHT_BOARD, "Motherboard", crate::boardlights::here()),
+            (breakerbox_core::LIGHT_CARD, "Graphics card", self.cooling.card.is_some()),
+            (breakerbox_core::LIGHT_MEMORY, "Memory", self.cooling.memory.is_some()),
+            (breakerbox_core::LIGHT_STRIPS, "Light strips", self.cooling.strips.is_some()),
+            (breakerbox_core::LIGHT_KEYBOARD, "Keyboard", self.cooling.keyboard.is_some()),
+            (breakerbox_core::LIGHT_MAT, "Mouse mat", self.cooling.mat.is_some()),
+        ];
+        things.extend(rest.into_iter().filter(|(key, _, here)| *here || layer.covers.iter().any(|has| has == key)).map(|(key, name, _)| (key.to_string(), name.to_string())));
         things.extend(crate::desk::look().into_iter().map(|one| (one.key, one.name)));
         if tick_box(ui, &mut all, "Covers everything").changed() {
             layer.covers = if all { Vec::new() } else { things.iter().map(|(key, _)| key.clone()).collect() };
@@ -1750,8 +1828,17 @@ impl Panel {
         ui.add_space(6.0);
     }
 
+    /// Beside the case or the devices: the lighting's settings, and under them the lights on the home network.
     fn lighting_side(&mut self, ui: &mut egui::Ui, l: &Look, fans: &[FanInfo], lights: &mut Lighting, width: f32) {
-        let (keyboard_here, mat_here) = (self.keyboard_here(lights), self.mat_here(lights));
+        self.lighting_settings(ui, l, fans, lights, width);
+        if self.making.is_none() {
+            self.network_tile(ui, l, width);
+        }
+    }
+
+    fn lighting_settings(&mut self, ui: &mut egui::Ui, l: &Look, fans: &[FanInfo], lights: &mut Lighting, width: f32) {
+        let in_case = self.lit_in_case(fans.len(), lights);
+        let device = self.picked.as_deref().and_then(|picked| self.device_name(picked, lights));
         let picked = self.picked.clone();
         let fan = picked.as_ref().and_then(|picked| fans.iter().find(|fan| &fan.serial == picked)).cloned();
         show_tile(ui, l, |ui| {
@@ -1760,6 +1847,7 @@ impl Panel {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 let own = picked.as_deref().filter(|picked| case::is_own(picked)).map(str::to_string);
                 let name = match (&fan, picked.as_deref()) {
+                    _ if device.is_some() => device.clone().unwrap_or_default(),
                     (Some(fan), _) => fan_title(fan),
                     (None, Some(CARD)) => "Graphics card".to_string(),
                     (None, Some(MEMORY)) => "Memory".to_string(),
@@ -1787,6 +1875,10 @@ impl Panel {
                 };
                 ui.label(RichText::new(name).font(look::heading(l.text_size * 1.25)));
                 match (&fan, picked.as_deref()) {
+                    (_, Some(key)) if device.is_some() => {
+                        self.device_part(ui, l, lights, key, "Control with Breakerbox");
+                        ui.label(RichText::new("Click the device again to go back to everything.").color(l.dim));
+                    }
                     (Some(fan), _) if self.arranging && !fan.pump => {
                         sizes(self, ui, &fan.serial);
                         caption(ui, l, "IDENTIFY");
@@ -1803,7 +1895,7 @@ impl Panel {
                                 self.ask_cooling(Request::CoolingSpin { serial: (!spun).then(|| fan.serial.clone()) });
                             }
                         });
-                        ui.label(RichText::new("Drag a fan to where it sits. Drop it on another to swap them.").color(l.dim));
+                        ui.label(RichText::new("Drag a fan to where it sits. Drop a fan on another to swap the two.").color(l.dim));
                     }
                     _ if own.is_some() => {
                         let serial = own.clone().unwrap_or_default();
@@ -1873,7 +1965,16 @@ impl Panel {
                     _ => {
                         caption(ui, l, if lights.layers.is_empty() { "EFFECT" } else { "UNDER THE LAYERS" });
                         self.effect_choice(ui, l, lights);
-                        if lights.effect != LightEffect::Steady {
+                        match lights.effect {
+                            LightEffect::Screen if lights.own.is_none() => {
+                                ui.label(RichText::new("Each light takes the color of the part of your main screen it sits in front of.").color(l.dim));
+                            }
+                            LightEffect::Keys if lights.own.is_none() => {
+                                ui.label(RichText::new("Lights up where you press a key, and fades. Lights that aren't on a keyboard flash with every key press. Breakerbox only learns where a key sits, never which key was pressed.").color(l.dim));
+                            }
+                            _ => {}
+                        }
+                        if !matches!(lights.effect, LightEffect::Steady | LightEffect::Screen) {
                             if lights.speed == 0 {
                                 lights.speed = 3;
                             }
@@ -1887,7 +1988,7 @@ impl Panel {
                         }
                         // A color of its own for the fans' other ring.
                         let mut two = lights.second.is_some();
-                        if plain && tick_box(ui, &mut two, "Second color on the fans' other ring").changed() {
+                        if plain && (two || !fans.is_empty()) && tick_box(ui, &mut two, "Second color on the fans' other ring").changed() {
                             lights.second = two.then_some([0, 120, 255]);
                             if lights.first_ring == 0 {
                                 lights.first_ring = 17;
@@ -1946,33 +2047,9 @@ impl Panel {
                         if !self.scenes.all.is_empty() {
                             ui.label(RichText::new("Right-click a scene to delete it.").color(l.dim));
                         }
-                        let gear = crate::desk::look();
-                        if keyboard_here || mat_here || !gear.is_empty() {
-                            caption(ui, l, "OTHER DEVICES");
-                        }
-                        if let Some(keyboard) = self.cooling.keyboard.as_ref().filter(|_| keyboard_here) {
-                            tick_box(ui, &mut lights.keyboard, "Keyboard");
-                            let trouble = matches!(keyboard.state, MemoryState::NotFound | MemoryState::Problem(_));
-                            ui.label(RichText::new(keyboard_says(keyboard, lights.keyboard)).color(if trouble { l.second } else { l.dim }));
-                            if lights.keyboard {
-                                custom_color(ui, l, lights, breakerbox_core::LIGHT_KEYBOARD);
-                            }
-                        }
-                        if let Some(mat) = self.cooling.mat.as_ref().filter(|_| mat_here) {
-                            tick_box(ui, &mut lights.mat, "Mouse mat");
-                            let trouble = matches!(mat.state, MemoryState::NotFound | MemoryState::Problem(_));
-                            ui.label(RichText::new(mat_says(mat, lights.mat)).color(if trouble { l.second } else { l.dim }));
-                            if lights.mat {
-                                custom_color(ui, l, lights, breakerbox_core::LIGHT_MAT);
-                            }
-                        }
-                        // Other makers' gear: each follows by itself, and can have a color of its own.
-                        for one in &gear {
-                            ui.label(&one.name);
-                            if let Some(says) = &one.says {
-                                ui.label(RichText::new(says).color(l.second));
-                            }
-                            custom_color(ui, l, lights, &one.key);
+                        // (With no case to show, the devices are the picture.)
+                        if in_case {
+                            self.device_list(ui, l, lights);
                         }
                         self.other_software(ui, l);
                         if self.arranging {
@@ -1986,7 +2063,7 @@ impl Panel {
                                 }
                             });
                         }
-                        ui.label(RichText::new(if self.arranging { "Click a fan to move, resize, or identify it." } else { "Click any part to give it a color or effect of its own." }).color(l.dim));
+                        ui.label(RichText::new(if self.arranging { "Click a fan to move, resize, or identify it." } else if !in_case { "Click a device to give that device its own color." } else { "Click any part to give it a color or effect of its own." }).color(l.dim));
                         if !self.arranging {
                             self.layers_part(ui, l, fans, lights);
                         }
@@ -2004,6 +2081,7 @@ impl Panel {
         // Other makers' lighting services, where this PC
         // has any.
         if !self.others.is_empty() {
+            self.other_lights_heard();
             let busy = self.others_job.is_some();
             // With every one stopped and nothing to say, a pill; opened again with a click.
             let settled = !busy && self.others_note.is_empty() && !self.others.iter().any(|other| other.running);
@@ -2103,7 +2181,8 @@ impl Panel {
         let by_service = self.cooling.state == CoolingState::HeldBy(breakerbox_devices::ICUE_SERVICE.to_string());
         let wanted = self.cooling.state != CoolingState::Off;
         let settled = self.cooling.state == CoolingState::InCharge && self.service_note.is_empty() && self.service_job.is_none();
-        let id = ui.id().with("fan control card");
+        // (Not the place's own id: it moves between two rows.)
+        let id = egui::Id::new("fan control card");
         let how = ui.ctx().animate_bool_with_time(id, !settled || self.cooling_card_open, 0.22);
         if how <= 0.0 {
             if status_pill_as(ui, l, Some(true), "Fan control  ·  On", PILL, 99.0).on_hover_text("Breakerbox is controlling your fans and pump. Click to change.").clicked() {
@@ -2208,7 +2287,17 @@ impl Panel {
             self.service_note = done.err().unwrap_or_default();
             self.refreshed = None;
         }
+        // Two pills side by side once both are settled, on one line with the
+        // temperatures where there is room; whichever is open has the row to itself.
+        let fans_settled = self.cooling.state == CoolingState::InCharge && self.service_note.is_empty() && self.service_job.is_none() && !self.cooling_card_open;
+        let settled = fans_settled && !self.warnings_open && self.cooling.over.is_empty();
+        let one_line = settled && ui.available_width() >= 860.0;
         ui.horizontal(|ui| {
+            if one_line {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                self.cooling_switch(ui, l);
+                self.warnings_pill(ui, l);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let gpu = self.readings.iter().find(|reading| reading.id.starts_with("gpu")).map(|reading| reading.celsius);
                 let cpu = self.readings.iter().find(|reading| reading.id == "cpu").map(|reading| reading.celsius);
@@ -2231,11 +2320,9 @@ impl Panel {
             page = page.vertical_scroll_offset(shots.scroll);
         }
         page.show(ui, |ui| {
-            // Two pills side by side once both are settled; whichever is
-            // open has the row to itself.
-            let fans_settled = self.cooling.state == CoolingState::InCharge && self.service_note.is_empty() && self.service_job.is_none() && !self.cooling_card_open;
-            let warnings_shut = !self.warnings_open && self.cooling.over.is_empty();
-            if fans_settled && warnings_shut {
+            if one_line {
+                // They are above, beside the temperatures.
+            } else if settled {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     self.cooling_switch(ui, l);
@@ -2246,7 +2333,9 @@ impl Panel {
                 ui.add_space(10.0);
                 self.warnings_pill(ui, l);
             }
-            ui.add_space(14.0);
+            if !one_line {
+                ui.add_space(14.0);
+            }
             let presets = self.cooling.presets.clone();
             let in_charge = self.cooling.state == CoolingState::InCharge;
             if fans.is_empty() {
@@ -2276,7 +2365,9 @@ impl Panel {
                     let before = self.picked.clone();
                     // (Where a fan on the motherboard sits isn't known.)
                     let placed: Vec<FanInfo> = fans.iter().filter(|fan| !fan.serial.starts_with(crate::boardfans::BOARD)).cloned().collect();
-                    self.case_view(ui, l, &placed, &lights, Vec2::new(420.0, 340.0));
+                    if !placed.is_empty() {
+                        self.case_view(ui, l, &placed, &lights, Vec2::new(420.0, 340.0));
+                    }
                     self.picked_moved |= self.picked != before;
                     self.case_speeds = false;
                     self.arranging = arranging;
@@ -2328,7 +2419,7 @@ impl Panel {
                                 connector.on_hover_text("Fans joined by a splitter or a fan hub show up as one fan, with one speed.");
                             }
                             // NZXT's lights are gear of their own, not one fan's.
-                            let nzxt = fan.serial.starts_with(crate::nzxtfans::NZXT);
+                            let nzxt = crate::nzxtfans::on_box(&fan.serial);
                             let speed = fan.rpm.map_or("No reading".to_string(), |rpm| format!("{rpm} RPM"));
                             // Its speed, and beside it where that has been over the last minute.
                             let past = self.past.get(&speed_key(&fan.serial)).filter(|past| past.len() >= 2);
@@ -2679,7 +2770,7 @@ impl Panel {
         let Some(saved) = placement::saved_from_points(corner, size, ctx.pixels_per_point(), &self.monitors) else { return };
         if let Ok(text) = serde_json::to_string_pretty(&saved) {
             let _ = std::fs::create_dir_all(&self.dir);
-            let _ = std::fs::write(self.dir.join("window.json"), text);
+            let _ = breakerbox_core::write_whole(&self.dir.join("window.json"), text.as_bytes());
         }
     }
 
@@ -3049,15 +3140,36 @@ impl Panel {
             },
             &mut |ui: &mut egui::Ui| {
                 let chosen = set.listen_on.as_ref().and_then(|id| now.outs.iter().find(|(has, _)| has == id)).map_or("Windows' default output".to_string(), |(_, name)| name.clone());
+                // On a stand-in: that one is named, since it is what plays.
+                let shown = now.ears_on.as_ref().map_or(chosen.clone(), |standing| format!("{standing} (stand-in)"));
                 let pick = |ui: &mut egui::Ui| {
-                    egui::ComboBox::from_id_salt("listen on").selected_text(chosen.clone()).width(200.0).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut set.listen_on, None, "Windows' default output");
+                    egui::ComboBox::from_id_salt("listen on").selected_text(shown.clone()).width(200.0).height(420.0).show_ui(ui, |ui| {
+                        if ui.selectable_value(&mut set.listen_on, None, "Windows' default output").clicked() {
+                            set.listen_second = None;
+                        }
                         for (id, name) in &now.outs {
-                            ui.selectable_value(&mut set.listen_on, Some(id.clone()), name);
+                            if ui.selectable_value(&mut set.listen_on, Some(id.clone()), name).clicked() && set.listen_second.as_ref() == Some(id) {
+                                set.listen_second = None;
+                            }
+                        }
+                        // A second choice, for while the first isn't there.
+                        if let Some(first) = set.listen_on.clone() {
+                            ui.separator();
+                            ui.label(RichText::new("When that output is disconnected, use").color(l.dim));
+                            ui.selectable_value(&mut set.listen_second, None, "Whatever Windows picks");
+                            for (id, name) in now.outs.iter().filter(|(id, _)| *id != first) {
+                                ui.selectable_value(&mut set.listen_second, Some(id.clone()), name);
+                            }
+                            if set.listen_second.is_some() {
+                                tick_box(ui, &mut set.second_when_off, "Also when my wireless headset is switched off").on_hover_text("A wireless headset's receiver stays plugged in, so Windows can't tell the headset is off. Breakerbox asks the headset itself, where it is one Breakerbox knows.");
+                            }
                         }
                     })
                     .response
-                    .on_hover_text("Where you listen. Your channels and soundboard play here.");
+                    .on_hover_text(match &now.ears_on {
+                        Some(standing) => format!("{chosen} isn't there right now, so you're listening on {standing}. Breakerbox goes back when {chosen} returns."),
+                        None => "Where you listen. Your channels and soundboard play here. Open the list to pick a second output for when this one is disconnected.".to_string(),
+                    });
                 };
                 paired(ui, l, HeadingIcon::Speaker, from_right, pick);
             },
@@ -4280,7 +4392,7 @@ impl Panel {
                         {
                             extras_asked.push((camera.path.clone(), Extra::NoiseReduction(on)));
                         }
-                        let says = if crate::phone::is_phone(&camera.path) { "Turn on Breakerbox Camera to use it in other apps. Zoom, focus and light are set in the app on the phone." } else if camera.settings.is_empty() { "This camera has no settings to change here." } else { "These are set on the camera, so other apps see them too." };
+                        let says = if crate::phone::is_phone(&camera.path) { "Turn on Breakerbox Camera to use this phone in other apps. Zoom, focus and light are set in the app on the phone." } else if camera.settings.is_empty() { "This camera has no settings to change here." } else { "These are set on the camera, so other apps see them too." };
                         ui.label(RichText::new(says).color(l.dim));
                     });
                 });
@@ -4438,7 +4550,7 @@ impl Panel {
         ui.add_space(8.0);
         // With few sensors, the open tile of other makers' lighting
         // software goes beside them, so the devices start higher up.
-        let beside = self.others_shown_open() && !self.devices.is_empty() && !self.readings.is_empty() && self.readings.len() + 2 <= columns as usize;
+        let beside = self.others_shown_open() && (!self.devices.is_empty() || !crate::desk::look().is_empty()) && !self.readings.is_empty() && self.readings.len() + 2 <= columns as usize;
         if beside {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -4526,10 +4638,6 @@ impl Panel {
     /// `others_above`: other makers' lighting software has already been shown, beside the sensors.
     fn device_cards(&mut self, ui: &mut egui::Ui, l: &Look, others_above: bool) {
         caption(ui, l, "DEVICES");
-        if self.devices.is_empty() {
-            ui.label(RichText::new("No supported devices are plugged in.").color(l.dim));
-            return;
-        }
         // What is holding devices, said plainly (a closed iCUE isn't
         // said to be running), with the way to stop it where there is one.
         let mut held: Vec<String> = Vec::new();
@@ -4541,6 +4649,10 @@ impl Panel {
         apps.dedup();
         for app in apps {
             held.push(format!("{app} is controlling some of your devices. Close {app} to let Breakerbox take over."));
+            // What only the maker's app does stops with it.
+            if matches!(app, "Razer Synapse" | "G HUB" | "SteelSeries GG" | "HyperX NGENUITY" | "DS4Windows") {
+                held.push(format!("Key bindings and macros you set up in {app} only work while {app} is running."));
+            }
         }
         let closable: Vec<String> = self.devices.iter().filter_map(|device| device.held_by.clone()).filter(|app| crate::closing::words_of(app).is_some() && app != breakerbox_devices::ICUE_SERVICE).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let inside = [self.cooling.memory.as_ref().and_then(|memory| match &memory.state { MemoryState::HeldBy(app) => Some(app.as_str()), _ => None }), self.cooling.card.as_ref().and_then(|card| match &card.state { CardState::HeldBy(app) => Some(app.as_str()), _ => None })];
@@ -4550,6 +4662,10 @@ impl Panel {
         for line in &held {
             ui.label(RichText::new(line).color(l.dim));
         }
+        // Other makers' gear Breakerbox lights.
+        let desk = crate::desk::look();
+        let theirs = desk.iter().filter_map(|gear| gear.held_by).map(str::to_string);
+        let closable: std::collections::BTreeSet<String> = closable.into_iter().chain(theirs).collect();
         for app in &closable {
             close_offer(ui, l, app, &self.closing);
         }
@@ -4565,30 +4681,42 @@ impl Panel {
             .devices
             .iter()
             .map(|device| HomeCard {
-                kind: device.kind,
-                name: device.name.clone(),
-                line: format!("{} · {}", maker_label(device.maker), kind_label(device.kind)),
                 tag: if matches!(device.support, Support::Ready) { String::new() } else { support_label(device.support).to_string() },
                 held_by: device.held_by.clone(),
+                ..HomeCard::new(device.kind, device.name.clone(), format!("{} · {}", maker_label(device.maker), kind_label(device.kind)))
             })
             .collect();
-        // Other makers' gear Breakerbox lights: one that is in the list already says what it is; the rest are added.
-        for gear in crate::desk::look() {
-            let kind = match gear.kind {
-                breakerbox_gear::Kind::Keyboard => Kind::Keyboard,
-                breakerbox_gear::Kind::Mouse => Kind::Mouse,
-                breakerbox_gear::Kind::Mat => Kind::Mat,
-                breakerbox_gear::Kind::Headset | breakerbox_gear::Kind::Controller | breakerbox_gear::Kind::Other => Kind::Other,
-            };
+        // One that is in the list already says what it is; the rest are added.
+        for gear in desk {
             let listed = self.devices.iter().position(|device| gear.key == format!("gear:{:04x}:{:04x}", device.vid, device.pid));
-            let card = HomeCard { kind, name: gear.name, line: "Lighting".into(), tag: String::new(), held_by: None };
+            let card = HomeCard { held_by: gear.held_by.map(str::to_string), page: Some(Section::Lighting), picks: Some(gear.key), ..HomeCard::new(gear_kind(gear.kind), gear.name, "Lighting") };
             match listed {
                 Some(place) => cards[place] = card,
                 None => cards.push(card),
             }
         }
         cards.extend(inside_cards(&self.cooling));
-        let mut go: Option<Section> = None;
+        // A headset and controllers; one whose lights are listed already takes that card's place.
+        let headset = crate::headset::look().map(|now| HomeCard { now: headset::battery_says(now.battery).map(|(says, _)| says), ..HomeCard::new(Kind::Headset, now.name, "Headset") });
+        let pads = crate::pads::look().into_iter().map(|pad| {
+            let (kind, line) = match pad.sort {
+                crate::pads::Sort::Pad => (Kind::Controller, "Controller"),
+                crate::pads::Sort::Deck(_) => (Kind::Deck, "Button deck"),
+                crate::pads::Sort::Midi => (Kind::Deck, "MIDI controller"),
+            };
+            HomeCard { now: pad.battery, ..HomeCard::new(kind, pad.name, line) }
+        });
+        for card in headset.into_iter().chain(pads) {
+            match cards.iter().position(|has| has.name.contains(&card.name) || card.name.contains(&has.name)) {
+                Some(place) => cards[place] = HomeCard { line: format!("{} · Lighting", card.line), ..card },
+                None => cards.push(card),
+            }
+        }
+        if cards.is_empty() {
+            ui.label(RichText::new("No supported devices are plugged in.").color(l.dim));
+            return;
+        }
+        let mut go: Option<(Section, Option<String>)> = None;
         // What each kind of device is doing right now, where there is a number worth showing.
         let lights = Color32::from_rgb(self.cooling.lighting.all[0], self.cooling.lighting.all[1], self.cooling.lighting.all[2]);
         let speeds: Vec<u16> = self.cooling.fans.iter().filter(|fan| !fan.pump).filter_map(|fan| fan.rpm).collect();
@@ -4604,6 +4732,10 @@ impl Panel {
                 _ => None,
             }
         };
+        // (Not for another maker's mouse: the battery is the one of the mouse on the Mouse page.)
+        for card in cards.iter_mut().filter(|card| card.now.is_none() && card.line != "Lighting") {
+            card.now = live(card.kind);
+        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let gap = 14.0;
             let room = ui.available_width();
@@ -4614,7 +4746,7 @@ impl Panel {
             for row in cards.chunks(columns as usize) {
                 // Room for a line or a tag only in rows where one has something to say.
                 let any_tags = row.iter().any(|card| !card.tag.is_empty() || card.held_by.is_some());
-                let any_live = row.iter().any(|card| live(card.kind).is_some());
+                let any_live = row.iter().any(|card| card.now.is_some());
                 ui.horizontal(|ui| {
                     for card in row {
                         // The light behind its drawing swells a little under the pointer.
@@ -4640,7 +4772,7 @@ impl Panel {
                                 // now where there is a number worth showing.
                                 ui.label(RichText::new(&card.line).color(l.dim));
                                 if any_live {
-                                    ui.label(RichText::new(live(card.kind).unwrap_or_default()).color(l.accent));
+                                    ui.label(RichText::new(card.now.clone().unwrap_or_default()).color(l.accent));
                                 }
                                 if any_tags {
                                     // The row is kept on every tile then, so they stay the same height.
@@ -4659,16 +4791,7 @@ impl Panel {
                         });
                         // A card leads to its device's page: it lights up
                         // softly under the pointer, and a click goes there.
-                        let page = match card.kind {
-                            Kind::Hub => Some(Section::Cooling),
-                            Kind::Lights | Kind::Mat => Some(Section::Lighting),
-                            Kind::Keyboard => Some(Section::Keyboard),
-                            Kind::Mouse => Some(Section::Mouse),
-                            Kind::Camera => Some(Section::Camera),
-                            Kind::Microphone => Some(Section::Sound),
-                            _ => None,
-                        };
-                        if let Some(page) = page {
+                        if let Some(page) = card.page {
                             let response = ui.interact(shown.response.rect, card_id, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                             let lit = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.15);
                             if lit > 0.0 {
@@ -4678,15 +4801,18 @@ impl Panel {
                                 ui.painter().rect_filled(under, look::radius(3.0), l.accent.gamma_multiply(0.25 * lit));
                             }
                             if response.clicked() {
-                                go = Some(page);
+                                go = Some((page, card.picks.clone()));
                             }
                         }
                     }
                 });
             }
         });
-        if let Some(page) = go {
+        if let Some((page, picks)) = go {
             self.section = page;
+            if page == Section::Lighting {
+                (self.picked, self.arranging) = (picks, false);
+            }
         }
     }
 
@@ -4792,19 +4918,19 @@ impl Panel {
             ui.add(egui::Slider::new(&mut self.theme.control_radius, 0.0..=24.0).max_decimals(0));
             ui.end_row();
             ui.label("Tile opacity");
-            ui.add(egui::Slider::new(&mut self.theme.glass_opacity, 0.3..=1.0).max_decimals(2));
+            ui.add(egui::Slider::new(&mut self.theme.glass_opacity, 0.3..=1.0).max_decimals(2).custom_formatter(as_percent).custom_parser(from_percent));
             ui.end_row();
             ui.label("Glow");
-            ui.add(egui::Slider::new(&mut self.theme.glow, 0.0..=1.0).max_decimals(2));
+            ui.add(egui::Slider::new(&mut self.theme.glow, 0.0..=1.0).max_decimals(2).custom_formatter(as_percent).custom_parser(from_percent));
             ui.end_row();
             ui.label("Spacing");
-            ui.add(egui::Slider::new(&mut self.theme.density, 0.7..=1.4).max_decimals(2));
+            ui.add(egui::Slider::new(&mut self.theme.density, 0.7..=1.4).max_decimals(2).custom_formatter(as_percent).custom_parser(from_percent));
             ui.end_row();
             ui.label("Text size");
             ui.add(egui::Slider::new(&mut self.theme.text_size, 11.0..=20.0).max_decimals(0));
             ui.end_row();
             ui.label("Interface size");
-            let size = ui.add(egui::Slider::new(&mut self.scale_edit, 0.75..=1.75).max_decimals(2));
+            let size = ui.add(egui::Slider::new(&mut self.scale_edit, 0.75..=1.75).max_decimals(2).custom_formatter(as_percent).custom_parser(from_percent));
             // Applied when the slider is let go, so the window
             // doesn't resize itself under the pointer.
             if size.drag_stopped() || size.lost_focus() {
@@ -4881,7 +5007,7 @@ impl Panel {
                         if ui.button("Check for updates").on_hover_text("Opens the download page in your browser, so you can see the newest version.").clicked() {
                             crate::platform::open_link(DOWNLOADS);
                         }
-                        if ui.button("Copy PC details").on_hover_text("Copies a list of your devices, motherboard and fan readings, to paste where you're asking for help. No files or serial numbers.").clicked() {
+                        if ui.button("Copy PC details").on_hover_text("Copies a list of your devices, motherboard and fan readings, and the latest lines of the log, to paste where you're asking for help. No files or serial numbers.").clicked() {
                             ui.ctx().copy_text(crate::details::all());
                             self.details_copied = Some(Instant::now());
                         }
@@ -4909,6 +5035,28 @@ impl Panel {
             if !self.start_note.is_empty() {
                 ui.label(&self.start_note);
             }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label("Notifications");
+                ui.add_space(8.0);
+                let mut on = crate::notices::on();
+                if voice::switch(ui, l, &mut on).clicked() {
+                    crate::notices::choose(&self.dir, on);
+                }
+            });
+            ui.label(RichText::new("Tells you when a mouse, headset or controller runs low on battery, or a part gets hotter than a warning you set.").color(l.dim));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label("Log");
+                ui.add_space(8.0);
+                if ui.button("Open the log").on_hover_text("Opens the log in Notepad.").clicked() {
+                    crate::platform::open_text(&self.dir.join(crate::log::FILE));
+                }
+                if ui.button("Show in folder").clicked() {
+                    open_folder(&self.dir);
+                }
+            });
+            ui.label(RichText::new("Breakerbox writes down which devices it finds, what goes wrong and what takes too long, so a problem can be tracked down later. The log stays on this PC.").color(l.dim));
         });
         ui.add_space(14.0);
         self.changes_tile(ui, l);
@@ -5237,6 +5385,33 @@ struct HomeCard {
     tag: String,
     /// The program that has it right now, if one does.
     held_by: Option<String>,
+    /// What it is doing right now, where there is a number worth showing.
+    now: Option<String>,
+    /// Where a click goes, and what is picked there.
+    page: Option<Section>,
+    picks: Option<String>,
+}
+
+impl HomeCard {
+    fn new(kind: Kind, name: impl Into<String>, line: impl Into<String>) -> HomeCard {
+        let page = match kind {
+            Kind::Hub | Kind::Fan | Kind::Cooler => Some(Section::Cooling),
+            Kind::Lights | Kind::Mat | Kind::Memory | Kind::Graphics => Some(Section::Lighting),
+            Kind::Keyboard => Some(Section::Keyboard),
+            Kind::Mouse => Some(Section::Mouse),
+            Kind::Camera => Some(Section::Camera),
+            Kind::Microphone => Some(Section::Sound),
+            Kind::Headset => Some(Section::Headset),
+            Kind::Controller | Kind::Deck => Some(Section::Controller),
+            Kind::Audio | Kind::Other => None,
+        };
+        let picks = match kind {
+            Kind::Memory => Some(MEMORY),
+            Kind::Graphics => Some(CARD),
+            _ => None,
+        };
+        HomeCard { kind, name: name.into(), line: line.into(), tag: String::new(), held_by: None, now: None, page, picks: picks.map(str::to_string) }
+    }
 }
 
 /// Cards for what isn't plugged in by itself: the fans as one group, the
@@ -5250,14 +5425,15 @@ fn inside_cards(cooling: &Cooling) -> Vec<HomeCard> {
     let mut cards = Vec::new();
     let fans = cooling.fans.iter().filter(|fan| !fan.pump).count();
     if fans > 0 {
-        cards.push(HomeCard { kind: Kind::Fan, name: "Fans".into(), line: if cooling.fans.iter().any(|fan| fan.serial.starts_with(crate::boardfans::BOARD) || fan.serial.starts_with(crate::nzxtfans::NZXT)) { format!("{fans} connected") } else { format!("{fans} connected · iCUE LINK hub") }, tag: tag.clone(), held_by: held_by.clone() });
+        let line = if cooling.fans.iter().any(|fan| fan.serial.starts_with(crate::boardfans::BOARD) || crate::nzxtfans::on_box(&fan.serial)) { format!("{fans} connected") } else { format!("{fans} connected · iCUE LINK hub") };
+        cards.push(HomeCard { tag: tag.clone(), held_by: held_by.clone(), ..HomeCard::new(Kind::Fan, "Fans", line) });
     }
     if let Some(pump) = cooling.fans.iter().find(|fan| fan.pump) {
         let line = match pump.rpm {
             Some(rpm) => format!("Pump · {rpm} RPM"),
             None => "Pump · iCUE LINK hub".to_string(),
         };
-        cards.push(HomeCard { kind: Kind::Cooler, name: "AIO cooler".into(), line, tag, held_by });
+        cards.push(HomeCard { tag, held_by, ..HomeCard::new(Kind::Cooler, "AIO cooler", line) });
     }
     if let Some(card) = &cooling.card {
         let (tag, held_by) = match &card.state {
@@ -5267,7 +5443,7 @@ fn inside_cards(cooling: &Cooling) -> Vec<HomeCard> {
             CardState::NotFound | CardState::Problem(_) => ("Lighting not found".to_string(), None),
         };
         let line = if card.lights > 0 { format!("Lighting · {} LEDs", card.lights) } else { "Lighting".to_string() };
-        cards.push(HomeCard { kind: Kind::Graphics, name: "Graphics card".into(), line, tag, held_by });
+        cards.push(HomeCard { tag, held_by, ..HomeCard::new(Kind::Graphics, "Graphics card", line) });
     }
     if let Some(memory) = &cooling.memory {
         let (tag, held_by) = match &memory.state {
@@ -5277,7 +5453,7 @@ fn inside_cards(cooling: &Cooling) -> Vec<HomeCard> {
             MemoryState::NotFound | MemoryState::Problem(_) => ("Lighting not found".to_string(), None),
         };
         let line = if memory.sticks > 0 { format!("Lighting · {} sticks", memory.sticks) } else { "Lighting".to_string() };
-        cards.push(HomeCard { kind: Kind::Memory, name: "Memory".into(), line, tag, held_by });
+        cards.push(HomeCard { tag, held_by, ..HomeCard::new(Kind::Memory, "Memory", line) });
     }
     if let Some(board) = crate::boardlights::look() {
         use crate::boardlights::State;
@@ -5287,7 +5463,7 @@ fn inside_cards(cooling: &Cooling) -> Vec<HomeCard> {
             State::Starting => (String::new(), None),
             State::Problem(_) => ("Lighting not found".to_string(), None),
         };
-        cards.push(HomeCard { kind: Kind::Other, name: "Motherboard".into(), line: "Lighting".into(), tag, held_by });
+        cards.push(HomeCard { tag, held_by, page: Some(Section::Lighting), picks: Some(BOARD.to_string()), ..HomeCard::new(Kind::Other, "Motherboard", "Lighting") });
     }
     cards
 }
@@ -5591,6 +5767,45 @@ fn device_drawing(frame: egui::Rect, kind: Kind, l: &Look) -> Vec<egui::Shape> {
             shapes
         }
         Kind::Audio => vec![body(vec2(54.0, 76.0), 8.0), outline(c, vec2(54.0, 76.0), 8.0, edge), Shape::circle_stroke(c + vec2(0.0, 12.0), 16.0, edge), Shape::circle_stroke(c + vec2(0.0, -20.0), 7.0, lit)],
+        Kind::Headset => {
+            // The band over the top, and a cup on either side.
+            let band: Vec<egui::Pos2> = (0..=24).map(|step| (std::f32::consts::PI * (1.0 + step as f32 / 24.0)).sin_cos()).map(|(sine, cosine)| c + vec2(cosine * 34.0, sine * 34.0 + 4.0)).collect();
+            let mut shapes = vec![Shape::line(band.clone(), Stroke::new(8.0_f32, l.raised)), Shape::line(band, edge)];
+            for side in [-1.0, 1.0] {
+                let cup = c + vec2(side * 34.0, 18.0);
+                shapes.extend([solid(cup, vec2(20.0, 36.0), 9.0), outline(cup, vec2(20.0, 36.0), 9.0, edge), block(cup + vec2(side * 3.0, 0.0), vec2(4.0, 16.0), 2.0, l.accent)]);
+            }
+            // The microphone, on its arm.
+            shapes.extend([Shape::line_segment([c + vec2(-34.0, 36.0), c + vec2(-14.0, 42.0)], edge), Shape::circle_filled(c + vec2(-12.0, 42.0), 3.0, l.dim)]);
+            shapes
+        }
+        Kind::Controller => {
+            let mut shapes = Vec::new();
+            // The two grips, then the body over them.
+            for side in [-1.0, 1.0] {
+                let grip = c + vec2(side * 40.0, 12.0);
+                shapes.extend([solid(grip, vec2(34.0, 52.0), 16.0), outline(grip, vec2(34.0, 52.0), 16.0, edge)]);
+            }
+            shapes.extend([body(vec2(116.0, 48.0), 22.0), outline(c, vec2(116.0, 48.0), 22.0, edge)]);
+            // The pad of arrows, the four buttons, and the sticks.
+            shapes.extend([block(c + vec2(-38.0, -8.0), vec2(16.0, 5.0), 1.0, l.dim), block(c + vec2(-38.0, -8.0), vec2(5.0, 16.0), 1.0, l.dim)]);
+            shapes.extend([(0.0, -7.0), (0.0, 7.0), (-7.0, 0.0), (7.0, 0.0)].map(|(x, y)| Shape::circle_filled(c + vec2(38.0 + x, -8.0 + y), 2.5, l.dim)));
+            for side in [-1.0, 1.0] {
+                shapes.extend([Shape::circle_filled(c + vec2(side * 17.0, 9.0), 8.0, l.background), Shape::circle_stroke(c + vec2(side * 17.0, 9.0), 8.0, edge)]);
+            }
+            shapes.push(block(c + vec2(0.0, -12.0), vec2(22.0, 4.0), 2.0, l.accent));
+            shapes
+        }
+        Kind::Deck => {
+            let mut shapes = vec![body(vec2(112.0, 72.0), 10.0), outline(c, vec2(112.0, 72.0), 10.0, edge)];
+            for row in 0..3 {
+                for key in 0..5 {
+                    let lit = (row, key) == (0, 1) || (row, key) == (1, 3);
+                    shapes.push(block(c + vec2(-40.0 + key as f32 * 20.0, -20.0 + row as f32 * 20.0), vec2(14.0, 14.0), 3.0, if lit { l.accent } else { l.background }));
+                }
+            }
+            shapes
+        }
         Kind::Other => vec![body(vec2(84.0, 56.0), 10.0), outline(c, vec2(84.0, 56.0), 10.0, edge), Shape::circle_filled(c, 4.0, l.accent)],
     }
 }
@@ -5883,7 +6098,7 @@ fn close_offer(ui: &mut egui::Ui, l: &Look, app: &str, said: &std::sync::Arc<std
     let now = said.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     let busy = now.as_deref().is_some_and(|note| note.starts_with("Closing"));
     ui.horizontal(|ui| {
-        let button = ui.add_enabled(!busy, egui::Button::new(format!("Close {app}"))).on_hover_text(format!("Closes {app} and stops the services it leaves running. Windows may ask for permission."));
+        let button = ui.add_enabled(!busy, egui::Button::new(format!("Close {app}"))).on_hover_text(format!("Closes {app} and stops the services it leaves running. Anything only {app} does for your devices, like key bindings and macros, stops until you open {app} again. Windows may ask for permission."));
         if button.clicked() {
             *said.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(format!("Closing {app}…"));
             let (said, app, ctx) = (said.clone(), app.to_string(), ui.ctx().clone());
@@ -5926,8 +6141,13 @@ fn key_color(lights: &Lighting, light: u8) -> [u8; 3] {
 /// keyboard, as the engine has it; its plain color where none does.
 fn key_shown(lights: &Lighting, layers: &[breakerbox_cooling::layers::Layer], key: &breakerbox_keyboard::layout::Key, moment: f32) -> [u8; 3] {
     let size = breakerbox_keyboard::layout::SIZE;
-    let at = ((key.x + key.wide / 2.0) / size.0, (key.y + key.high / 2.0) / size.1);
-    breakerbox_cooling::layers::stack_any(layers, &[breakerbox_core::LIGHT_KEYBOARD, &crate::engine::key_light(key.light)], moment, at).unwrap_or_else(|| key_color(lights, key.light))
+    let at = breakerbox_cooling::own::Spot::on_keyboard(((key.x + key.wide / 2.0) / size.0, (key.y + key.high / 2.0) / size.1), breakerbox_keyboard::layout::K70_PRO.len());
+    breakerbox_cooling::layers::stack_any(layers, &[breakerbox_core::LIGHT_KEYBOARD, &crate::engine::key_light(key.light)], moment, at).unwrap_or_else(|| {
+        // The screen's colors and the keys pressed differ from key to key under the layers too.
+        let each_key = lights.own.is_none() && matches!(lights.effect, LightEffect::Screen | LightEffect::Keys);
+        let plain = key_color(lights, key.light);
+        if each_key { breakerbox_cooling::effects::color_on(crate::engine::effect_of(lights.effect), plain, moment, at, lights.speed) } else { plain }
+    })
 }
 
 /// Gives the picked keys a color of their own, or (`None`) takes it
@@ -5941,9 +6161,34 @@ fn paint_keys(lights: &mut Lighting, picked: &std::collections::BTreeSet<u8>, co
     }
 }
 
+/// What kind of device a piece of other makers' gear is, for its drawing.
+fn gear_kind(kind: breakerbox_gear::Kind) -> Kind {
+    match kind {
+        breakerbox_gear::Kind::Keyboard => Kind::Keyboard,
+        breakerbox_gear::Kind::Mouse => Kind::Mouse,
+        breakerbox_gear::Kind::Mat => Kind::Mat,
+        breakerbox_gear::Kind::Headset => Kind::Headset,
+        breakerbox_gear::Kind::Controller => Kind::Controller,
+        breakerbox_gear::Kind::Hub => Kind::Hub,
+        breakerbox_gear::Kind::Lights => Kind::Lights,
+        breakerbox_gear::Kind::Other => Kind::Other,
+    }
+}
+
+/// A share of one as "75 %", on a slider.
+fn as_percent(value: f64, _: std::ops::RangeInclusive<usize>) -> String {
+    format!("{:.0} %", value * 100.0)
+}
+
+/// What was typed there, "75" or "75 %", as a share of one again.
+fn from_percent(typed: &str) -> Option<f64> {
+    typed.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|percent| percent / 100.0)
+}
+
 fn swatches(ui: &mut egui::Ui, l: &Look, colour: &mut [u8; 3]) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+        // Close enough for the plus to stay on the same line in the narrowest panel.
+        ui.spacing_mut().item_spacing = Vec2::splat(4.0);
         for (name, rgb) in SWATCHES {
             let (square, response) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
             let response = response.on_hover_text(name);
@@ -6261,6 +6506,8 @@ impl eframe::App for Panel {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // (The first few build the fonts and read every settings file.)
+        let _drawing = crate::log::doing("drawing the window", Duration::from_millis(if ctx.cumulative_pass_nr() < 3 { 3000 } else { 700 }));
         let began = Instant::now();
         self.draw(ctx);
         self.camera_smooth.took(began.elapsed(), Instant::now());
@@ -6411,6 +6658,10 @@ impl Panel {
         let window = ctx.viewport_rect().size() * ctx.pixels_per_point() / native;
         ctx.set_zoom_factor(look::zoom_for(&self.theme, Some((window.x, window.y))));
         let refresh = if matches!(self.section, Section::Cooling | Section::Lighting | Section::Mouse | Section::Keyboard | Section::Camera | Section::Sound) { Duration::from_secs(1) } else { REFRESH };
+        // A test draws made-up devices, and a busy PC can take over a second
+        // for one drawing: the engine must not be asked in the middle of it
+        // (two tests failed that way once, with a game running beside them).
+        let refresh = if cfg!(test) { Duration::from_secs(3600) } else { refresh };
         let said = self.behind.as_ref().and_then(Behind::take);
         if let Some(said) = said {
             self.heard(said);
@@ -6490,7 +6741,7 @@ impl Panel {
                 }
                 // The first-run walk-through takes the page's place until it is done or skipped.
                 if self.welcome.is_some() {
-                    self.welcome_page(ui, &l);
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.welcome_page(ui, &l));
                     return;
                 }
                 match self.section {
@@ -6517,6 +6768,7 @@ impl Panel {
             });
 
         self.profile_window(ctx, &l);
+        self.network_window(ctx, &l);
         self.bubbles(ctx, &l);
         // With no frame of Windows' own, the window's edges are Breakerbox's
         // to draw and to be resized by. Last in the frame, so the pointer's
@@ -6832,6 +7084,28 @@ mod tests {
     }
 
     #[test]
+    fn a_share_reads_as_percent_and_can_be_typed_either_way() {
+        assert_eq!(as_percent(0.75, 0..=2), "75 %");
+        assert_eq!((from_percent("75 %"), from_percent(" 120 "), from_percent("wide")), (Some(0.75), Some(1.2), None));
+    }
+
+    #[test]
+    fn with_nothing_to_light_in_the_case_the_lighting_page_shows_no_case() {
+        let ctx = egui::Context::default();
+        look::install_fonts(&ctx);
+        let mut panel = panel("no-case", Section::Lighting);
+        let texts = drawn(&mut panel, &ctx, (1180.0, 1500.0));
+        assert!(texts.iter().any(|text| text == "Processor" || text == "Arrange"), "{texts:?}");
+        panel.everything_plugged = false;
+        panel.devices.retain(|device| device.kind == Kind::Keyboard);
+        panel.devices.iter_mut().for_each(|device| (device.vid, device.pid) = (0x1B1C, 0x1BD4));
+        panel.refreshed = Some(Instant::now() + Duration::from_secs(3600));
+        panel.cooling = Cooling { keyboard: Some(StripLights { state: MemoryState::Off }), ..Cooling::only(CoolingState::Off) };
+        let texts = drawn(&mut panel, &ctx, (1180.0, 1500.0));
+        assert!(!texts.iter().any(|text| text == "Processor" || text == "Arrange") && texts.iter().any(|text| text == "Keyboard") && texts.iter().any(|text| text.starts_with("Click a device")), "{texts:?}");
+    }
+
+    #[test]
     fn home_lists_the_sensors_with_what_each_reads() {
         let ctx = egui::Context::default();
         look::install_fonts(&ctx);
@@ -6996,7 +7270,7 @@ mod tests {
     fn every_kind_of_device_has_a_drawing_that_stays_inside_its_frame() {
         let l = look::look(&ThemeSettings::default());
         let frame = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), Vec2::new(220.0, 96.0));
-        for kind in [Kind::Hub, Kind::Cooler, Kind::Fan, Kind::Lights, Kind::Keyboard, Kind::Mouse, Kind::Mat, Kind::Microphone, Kind::Camera, Kind::Memory, Kind::Graphics, Kind::Audio, Kind::Other] {
+        for kind in [Kind::Hub, Kind::Cooler, Kind::Fan, Kind::Lights, Kind::Keyboard, Kind::Mouse, Kind::Mat, Kind::Microphone, Kind::Camera, Kind::Memory, Kind::Graphics, Kind::Audio, Kind::Headset, Kind::Controller, Kind::Deck, Kind::Other] {
             let shapes = device_drawing(frame, kind, &l);
             assert!(shapes.len() >= 2, "{kind:?} has next to nothing drawn");
             for shape in &shapes {
@@ -7018,6 +7292,20 @@ mod tests {
             assert!(!texts.iter().any(|text| text.contains("limited to")), "a limit is mentioned that isn't in force: {texts:?}");
             assert!(!is_marked(&texts), "something sits between two pixels at {width}");
         }
+    }
+
+    #[test]
+    fn a_lighting_service_stopped_from_home_stops_saying_working_once_it_is_done() {
+        let ctx = egui::Context::default();
+        look::install_fonts(&ctx);
+        let mut panel = panel("others-home", Section::Home);
+        panel.others = vec![crate::other_lights::Other { name: "Razer Synapse Service".into(), title: "Razer Synapse Service".into(), maker: "Razer", running: true }];
+        let (done, job) = std::sync::mpsc::channel();
+        panel.others_job = Some(job);
+        assert!(drawn(&mut panel, &ctx, (1180.0, 1500.0)).iter().any(|text| text == "Working…"));
+        done.send(Ok(())).unwrap();
+        assert!(!drawn(&mut panel, &ctx, (1180.0, 1500.0)).iter().any(|text| text == "Working…"), "Home never looked whether the job was over");
+        assert!(panel.others_job.is_none());
     }
 
     #[test]

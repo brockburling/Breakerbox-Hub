@@ -118,7 +118,7 @@ impl Nzxt {
     }
 
     /// Takes in what it says of itself. Waits for a report, half a second at most each.
-    pub fn listen(&mut self) -> Result<(), String> {
+    pub fn hear(&mut self) -> Result<(), String> {
         if matches!(self.row.2, Talk::KrakenZ | Talk::Kraken2023) {
             self.say(&[0x74, 0x01])?;
         }
@@ -161,7 +161,7 @@ impl Nzxt {
     }
 
     /// Gives one of them a speed, in percent.
-    pub fn set(&mut self, place: u8, percent: u8) -> Result<(), String> {
+    pub fn give(&mut self, place: u8, percent: u8) -> Result<(), String> {
         let percent = percent.min(100);
         match self.row.2 {
             Talk::First => self.say(&[0x02, 0x4D, place, 0, percent]),
@@ -188,11 +188,37 @@ impl Nzxt {
 
     /// Before Breakerbox lets go: speeds that are safe with nothing
     /// watching. These have no way back to a setting of their own.
-    pub fn leave_safe(&mut self) {
+    pub fn leave(&mut self) {
         let places: Vec<(u8, bool)> = self.all.iter().map(|one| (one.place, one.pump)).collect();
         for (place, pump) in places {
-            let _ = self.set(place, if pump { 80 } else { 60 });
+            let _ = self.give(place, if pump { 80 } else { 60 });
         }
+    }
+}
+
+impl crate::Turns for Nzxt {
+    fn name(&self) -> &str {
+        self.row.1
+    }
+
+    fn turning(&self) -> &[Turning] {
+        &self.all
+    }
+
+    fn liquid(&self) -> Option<f32> {
+        self.liquid
+    }
+
+    fn listen(&mut self) -> Result<(), String> {
+        self.hear()
+    }
+
+    fn set(&mut self, place: u8, percent: u8) -> Result<(), String> {
+        self.give(place, percent)
+    }
+
+    fn leave_safe(&mut self) {
+        self.leave();
     }
 }
 
@@ -293,6 +319,7 @@ impl Lit for Lights {
 
 #[cfg(test)]
 mod tests {
+    use crate::Turns;
     use super::*;
     use crate::pretend::{answering, bench};
 

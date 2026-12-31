@@ -66,6 +66,13 @@ fn mouse_looked_at_on_this_pc() {
                     asked += 1;
                     println!("NAME {:?}", mouse.name());
                     println!("BATTERY {:?}", mouse.battery());
+                    if let Ok(Some(place)) = mouse.place_of(feature::BATTERY_UNIFIED) {
+                        println!("BATTERY RAW can {:02X?}", mouse.ask(place, 0, &[]).map(|said| said[..4].to_vec()));
+                        for _ in 0..3 {
+                            println!("BATTERY RAW is {:02X?}", mouse.ask(place, 1, &[]).map(|said| said[..4].to_vec()));
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                        }
+                    }
                     println!("DPI {:?} of {:?}", mouse.dpi(), mouse.dpi_choices());
                     println!("RATE {:?}", mouse.report_rate());
                     let features = mouse.features();

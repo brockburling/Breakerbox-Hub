@@ -2,6 +2,11 @@
 //! speed and how often it reports. What the user chooses here is kept by
 //! Breakerbox (mouse.json) and given to the mouse each time it turns up.
 //! Nothing is written into the mouse's own memory.
+//!
+//! A Logitech mouse has all of the page. Where there is none, a Razer
+//! mouse has its pointer speed, report rate and battery here; what is
+//! chosen for it is kept under its own numbers, apart from the Logitech
+//! mouse's.
 
 use breakerbox_mouse::buttons::{Job, Speeds};
 use breakerbox_mouse::mind::Kept;
@@ -194,21 +199,44 @@ struct OnDisk {
     rate: Option<u8>,
     #[serde(default)]
     live: Option<bool>,
+    /// What was chosen for another maker's mouse, by what it goes by ("1532:0084"): its speed and its rate.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    others: std::collections::BTreeMap<String, (Option<u16>, Option<u8>)>,
 }
 
-pub fn load(dir: &Path) -> Kept {
-    let kept: OnDisk = std::fs::read_to_string(dir.join("mouse.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-    Kept { dpi: kept.dpi, rate: kept.rate, live: kept.live }
+fn on_disk(dir: &Path) -> OnDisk {
+    std::fs::read_to_string(dir.join("mouse.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
-/// Written beside the old file, then swapped in.
-pub fn save(dir: &Path, kept: &Kept) {
-    let Ok(text) = serde_json::to_string_pretty(&OnDisk { dpi: kept.dpi, rate: kept.rate, live: kept.live }) else { return };
+fn write(dir: &Path, all: &OnDisk) {
+    let Ok(text) = serde_json::to_string_pretty(all) else { return };
     let part = dir.join("mouse.json.part");
     if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&part, text).is_ok() {
         let _ = std::fs::rename(&part, dir.join("mouse.json"));
     }
     crate::changes::ring();
+}
+
+/// What was chosen for another maker's mouse.
+pub fn load_other(dir: &Path, key: &str) -> Kept {
+    let (dpi, rate) = on_disk(dir).others.get(key).copied().unwrap_or_default();
+    Kept { dpi, rate, live: None }
+}
+
+pub fn save_other(dir: &Path, key: &str, kept: &Kept) {
+    let mut all = on_disk(dir);
+    all.others.insert(key.to_string(), (kept.dpi, kept.rate));
+    write(dir, &all);
+}
+
+pub fn load(dir: &Path) -> Kept {
+    let kept = on_disk(dir);
+    Kept { dpi: kept.dpi, rate: kept.rate, live: kept.live }
+}
+
+/// Written beside the old file, then swapped in. What is kept for other makers' mice stays.
+pub fn save(dir: &Path, kept: &Kept) {
+    write(dir, &OnDisk { dpi: kept.dpi, rate: kept.rate, live: kept.live, others: on_disk(dir).others });
 }
 
 /// The real mouse, looked after on a thread of its own for as long as
@@ -571,8 +599,58 @@ mod real {
         (plugged, None)
     }
 
+    /// Another maker's mouse: only its speed, rate and battery.
+    struct Other {
+        /// What it goes by in mouse.json.
+        key: String,
+        mouse: breakerbox_gear::razer::Mouse,
+        kept: Kept,
+        minder: Minder,
+        battery: Option<(u8, bool)>,
+        battery_at: Option<Instant>,
+        /// As it was last seen: shown, marked asleep, while it doesn't answer.
+        last: Option<MouseNow>,
+    }
+
+    /// Looks after another maker's mouse for one round, where one is
+    /// plugged in: what the page is to show. `None` where there is none.
+    fn other_round(other: &mut Option<Other>, dir: &std::path::Path) -> Option<MouseNow> {
+        let Some((product, path)) = breakerbox_gear::razer_mouse_here() else {
+            *other = None;
+            return None;
+        };
+        let key = format!("1532:{product:04x}");
+        // Never while Razer's own program has it.
+        if let Some(app) = crate::desk::holder(&format!("gear:{key}"), &WindowsLister.running()) {
+            *other = None;
+            return Some(MouseNow { state: MouseState::HeldBy(app.to_string()), ..Default::default() });
+        }
+        if other.as_ref().is_none_or(|has| has.key != key) {
+            let mouse = breakerbox_gear::open_razer_mouse(product, &path)?;
+            crate::log::say("mouse", &format!("{} ({key}) found", mouse.name()));
+            *other = Some(Other { kept: super::load_other(dir, &key), key, mouse, minder: Minder::default(), battery: None, battery_at: None, last: None });
+        }
+        let other = other.as_mut()?;
+        let Some(read) = other.minder.round(&mut other.mouse, &other.kept) else {
+            // Asleep, or switched off: as it was last seen, with what was chosen for it.
+            return Some(match &other.last {
+                Some(last) => MouseNow { state: MouseState::Asleep, dpi: other.kept.dpi.or(last.dpi), rate: other.kept.rate.or(last.rate), ..last.clone() },
+                None => MouseNow { state: MouseState::Asleep, name: other.mouse.name().to_string(), kept: other.kept, ..Default::default() },
+            });
+        };
+        // The battery changes slowly: asked for twice a minute.
+        if other.battery_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+            other.battery_at = Some(Instant::now());
+            other.battery = other.mouse.battery().or(other.battery);
+        }
+        let told = MouseNow { state: MouseState::Here, name: other.mouse.name().to_string(), battery: other.battery, dpi: read.dpi, range: Some(other.mouse.range()), rate: read.rate, rates: other.mouse.rates(), kept: other.kept, ..Default::default() };
+        other.last = Some(told.clone());
+        Some(told)
+    }
+
     fn run(dir: PathBuf, mut kept: Kept, now: Arc<Mutex<MouseNow>>, looked: Arc<Mutex<Instant>>, asked: Receiver<Ask>, back: Sender<Ask>) {
         let mut found: Option<Found> = None;
+        let mut other: Option<Other> = None;
         let mut minder = Minder::default();
         let mut buttons_note: Option<String> = None;
         let mut profiles_note: Option<String> = None;
@@ -632,6 +710,27 @@ mod real {
             if held.is_some() {
                 found = None;
                 minder.gone();
+            }
+            // Another maker's mouse, where that is the one on the page: what is chosen is its own.
+            let mut ask = ask;
+            if let (None, Some(other)) = (&found, other.as_mut()) {
+                use breakerbox_mouse::mind::Hand;
+                match ask {
+                    Some(Ask::Dpi(dpi)) => {
+                        let dpi = snap(dpi, other.mouse.range());
+                        other.kept.dpi = Some(dpi);
+                        super::save_other(&dir, &other.key, &other.kept);
+                        other.mouse.set_dpi(dpi);
+                        ask = None;
+                    }
+                    Some(Ask::Rate(milliseconds)) if other.mouse.rates().contains(&milliseconds) => {
+                        other.kept.rate = Some(milliseconds);
+                        super::save_other(&dir, &other.key, &other.kept);
+                        other.mouse.set_rate(milliseconds);
+                        ask = None;
+                    }
+                    _ => {}
+                }
             }
             match ask {
                 Some(Ask::Dpi(dpi)) => {
@@ -794,13 +893,20 @@ mod real {
                         if !plugged {
                             last = None;
                         }
+                        // With no Logitech mouse plugged in, another maker's has the page.
+                        let theirs = if plugged { None } else { other_round(&mut other, &dir) };
+                        if plugged {
+                            other = None;
+                        }
                         told = match &last {
+                            _ if theirs.is_some() => theirs.unwrap_or_default(),
                             Some(last) => MouseNow { state: MouseState::Asleep, kept, dpi: kept.dpi.or(last.dpi), rate: kept.rate.or(last.rate), ..last.clone() },
                             None => MouseNow { state: if plugged { MouseState::Asleep } else { MouseState::NotFound }, kept, ..Default::default() },
                         };
                     }
                 }
             }
+            crate::notices::mouse(told.battery.filter(|_| told.state == MouseState::Here).map(|(percent, charging)| (told.name.clone(), percent, charging)));
             *now.lock().unwrap() = told;
             let watched = looked.lock().unwrap().elapsed() < WATCHED_FOR;
             next = Instant::now() + if watched { WATCHED } else { UNWATCHED };

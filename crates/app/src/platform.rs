@@ -750,3 +750,42 @@ mod tests {
         assert_eq!(first.asked(), None);
     }
 }
+
+/// How much of the PC this program is using: its memory in megabytes, and
+/// the processor time it has had since it started, in seconds.
+pub fn own_use() -> Option<(u64, u64)> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    // SAFETY: Windows fills in plain structures of the sizes it is told, about this very process.
+    unsafe {
+        let mut memory: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        memory.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut memory, memory.cb) == 0 {
+            return None;
+        }
+        let mut times: [FILETIME; 4] = std::mem::zeroed();
+        let [made, ended, kernel, user] = &mut times;
+        if GetProcessTimes(GetCurrentProcess(), made, ended, kernel, user) == 0 {
+            return None;
+        }
+        let ticks = |time: &FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        Some((memory.WorkingSetSize as u64 / 1_048_576, (ticks(&times[2]) + ticks(&times[3])) / 10_000_000))
+    }
+}
+
+/// How much memory the PC has, in whole gigabytes.
+pub fn memory_fitted() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: Windows fills in a plain structure of the size it is told.
+    unsafe {
+        let mut memory: MEMORYSTATUSEX = std::mem::zeroed();
+        memory.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        (GlobalMemoryStatusEx(&mut memory) != 0).then(|| memory.ullTotalPhys.div_ceil(1 << 30))
+    }
+}
+
+/// Opens a text file of Breakerbox's own in Notepad.
+pub fn open_text(file: &std::path::Path) {
+    let _ = std::process::Command::new("notepad.exe").arg(file).spawn();
+}

@@ -20,11 +20,15 @@ Hardware it works with
 Built from public documentation, and not tried on real ones yet
 
 - Lights on anything that follows Windows Dynamic Lighting, and on over 550 devices from Razer, SteelSeries, HyperX, Roccat, Turtle Beach, ASUS, Corsair, Cooler Master, Cherry, Glorious and Redragon, keyboards that use VIA, budget keyboards with EVision or Sonix boards, Logitech gear, and Gigabyte motherboards
+- Lights on Corsair Lighting Node Pro and Core, Commander Pro and LT100, and Lian Li Uni Hub SL V2, AL V2 and SL-Infinity
 - Akko, MonsGeek, Epomaker, YUNZII, Attack Shark and other keyboards built on RongYuan boards, by cable, in one color
 - ASUS motherboard lights, on boards with Aura over USB
 - NZXT Kraken coolers, Smart Devices and RGB & Fan Controllers, when there is no Corsair hub
+- Fans on a Corsair Commander Pro, Commander Core, Commander Core XT or Commander ST, and the lights on the Core ones, when there is no iCUE LINK hub (new)
+- WLED strips, Govee lights and Philips Hue rooms on your home network (new)
+- Pointer speed, report rate and battery on over 100 Razer mice (new)
 - AMD graphics cards: temperature and fans
-- Headsets from SteelSeries (Arctis 1, 7 and Nova families), Logitech, Corsair (Void, HS70) and HyperX (Cloud II and Alpha Wireless, III, Flight)
+- Headsets from SteelSeries (Arctis 1, 7, 7+, 9 and Nova families), Logitech, Corsair (Void, HS70, HS80 Max, Virtuoso Max) and HyperX (Cloud II and Alpha Wireless, III, III S, Flight)
 - Xbox, PS4 and PS5 controllers, the Xbox Adaptive and PlayStation Access controllers, and other game controllers Windows lists, with the real button names of over 860 of them
 - Intel processor temperature
 - Elgato Stream Decks
@@ -43,6 +47,8 @@ Cooling
 Lighting
 - One color or effect across your whole PC, arrangeable on a PC representation
 - Customize any part, down to single keys, including custom effects
+- Lights that follow the colors on your screen, or light up where you press a key (new)
+- WLED, Govee and Philips Hue lights on your home network can follow along (new, not tried on real lights yet)
 - Import layers, scenes, and lighting from iCUE
 
 Mouse and keyboard
@@ -61,6 +67,7 @@ Sound
 - A mixer for what you hear, what your friends hear and what goes to your stream
 - A soundboard with categories and shortcuts
 - Share your whole screen without people hearing themselves back in screenshares such as Discord
+- A second output that takes over when your headphones are disconnected or your wireless headset is switched off (new)
 
 Camera
 - Effects such as color looks, background blur, or a picture behind you
@@ -72,8 +79,10 @@ The app
 - A short walk-through the first time you open it
 - Colors, shape and size you can change
 - Settings backups, by hand or automatically
+- Notifications for low batteries and hot parts
 - Undo for almost any change, with a list of the last 50
-- Profiles for sound, lights, cooling and more, to switch all at once
+- Profiles for sound, lights, cooling and more, to switch all at once, by hand, by shortcut or at a time of day
+- A log of the devices it finds, errors and slowdowns, kept on your PC for tracking down a problem
 
 What it needs
 
@@ -86,7 +95,8 @@ What it needs
 
 Good to know
 
-- Close iCUE, G HUB, Wave Link or Camera Hub before using Breakerbox on the same device. Two apps can't share it
+- Close iCUE, G HUB, Razer Synapse, Wave Link or Camera Hub before using Breakerbox on the same device. Two apps can't share it
+- A keypad such as a Razer Tartarus sends ordinary keys, and Windows only lets a driver in its core tell one keyboard's keys from another's. Breakerbox installs no such driver, so the keypad's keys can't be given other jobs here. Bind the keys the keypad sends in each game instead
 - Breakerbox never touches a game. Drivers are another matter: FACEIT's anti-cheat won't start while PawnIO is installed. If you play games with anti-cheat, try each one after installing a driver
 - Setup isn't signed, so Windows may warn you the first time you open it
 - Breakerbox controls real fans. It hands them back to the hub when it closes, but keep an eye on your temperatures at first
@@ -95,9 +105,14 @@ Privacy
 
 There is no account and nothing is collected. Breakerbox never goes online. If you add a phone as a camera, it connects to that phone on your own network and nowhere else. The few links it has open in your own browser.
 
+Lights on your home network are off until you switch them on. Breakerbox then talks to those lights directly, by their addresses on your home network, and refuses any address outside a home network.
+
+Two lighting effects look at more than the clock, and only while you use them. "Screen colors" asks Windows for a tiny copy of your main screen a few times a second and keeps only a handful of colors from it. "Key presses" learns where on the keyboard a key was pressed, never which key, and forgets it a second later. Neither is saved or sent anywhere.
+
+The log lists devices, errors and slow moments. It holds no serial numbers, nothing you type and nothing you say, and it stays in Breakerbox's settings folder on your PC.
+
 Planned
 
-- Remapping the keys of a Razer Tartarus
 - Linux
 
 Not tested yet

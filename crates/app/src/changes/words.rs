@@ -185,6 +185,8 @@ fn one(area: &str, op: &Op, with: &Value) -> (String, As) {
         ("micout.json", ["effects"]) => plain("Microphone effects", As::Hidden),
         ("micout.json", ["effects", "#", rest @ ..]) => (format!("{} on your microphone", at(with, &op.path[..2]).map(effect_name).unwrap_or_default()), if rest == ["on"] { As::OnOff } else { As::Hidden }),
         ("micout.json", ["listen_on"]) => plain("What you listen on", As::Hidden),
+        ("micout.json", ["listen_second"]) => plain("Second output", As::Hidden),
+        ("micout.json", ["second_when_off"]) => plain("Second output when the headset is off", As::OnOff),
         ("micout.json", ["mic_name"]) => plain("Microphone name", As::Text),
         ("micout.json", ["guard"]) => plain("Keep other apps on this microphone", As::OnOff),
         ("micout.json", ["stream"]) => plain("Stream mix", As::OnOff),

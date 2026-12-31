@@ -57,6 +57,7 @@ impl LightLog {
 
     fn write(&self, line: &str) {
         let Some(file) = &self.file else { return };
+        crate::log::say("lights", line);
         let mut text = std::fs::read_to_string(file).unwrap_or_default();
         if text.len() > MOST {
             let half = text.len() / 2;

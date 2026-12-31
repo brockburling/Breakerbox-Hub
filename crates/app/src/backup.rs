@@ -3,6 +3,7 @@
 //! as the user chose, by Breakerbox itself. Going back to one starts
 //! Breakerbox again, so every part reads its settings afresh.
 
+use breakerbox_core::write_whole;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,7 +14,7 @@ use std::sync::Mutex;
 /// to this moment, or it could not undo them. Left out too are pictures
 /// and the window's place.
 const FILES: &[&str] = &[
-    "look.json", "cooling.json", "case.json", "scenes.json", "effects.json", "card-fans.json", "mouse.json", "micout.json", "camera-effects.json", "camera-settings.json", "phones.json", "headsets.json", "controllers.json", "other-lights.json", "profiles.json",
+    "look.json", "cooling.json", "case.json", "scenes.json", "effects.json", "card-fans.json", "mouse.json", "micout.json", "camera-effects.json", "camera-settings.json", "phones.json", "headsets.json", "controllers.json", "other-lights.json", "profiles.json", "notices.json", "network-lights.json",
     CHOICE,
 ];
 /// Folders whose files are backed up: saved looks, and VST3 plugins' settings.
@@ -122,14 +123,6 @@ fn contents(dir: &Path) -> std::io::Result<Vec<(PathBuf, Vec<u8>)>> {
     names.into_iter().map(|name| std::fs::read(dir.join(&name)).map(|bytes| (name, bytes))).collect()
 }
 
-/// Written beside the old file, then swapped in.
-fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut part = file.as_os_str().to_owned();
-    part.push(".part");
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(&part, file)
-}
-
 /// One at a time: the button and the clock could meet.
 static MAKING: Mutex<()> = Mutex::new(());
 
@@ -187,6 +180,29 @@ fn when_due(dir: &Path, now: u64, stamp: &Stamp) -> bool {
         }
     }
     make_at(dir, Why::Scheduled, now, stamp).is_ok()
+}
+
+/// Settings files that can't be read any more (a disk error, say) are
+/// brought back from the newest backup that has them. The damaged file is
+/// kept beside it. Says which ones, for the note of what went wrong.
+/// Called before anything reads its settings.
+pub fn mend(dir: &Path) -> Vec<String> {
+    let whole = |file: &Path| std::fs::read(file).ok().filter(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).is_ok());
+    let mut mended = Vec::new();
+    for name in FILES {
+        let file = dir.join(name);
+        // (One that can't be opened at all isn't touched: another program may be holding it.)
+        if std::fs::read(&file).is_err() || whole(&file).is_some() {
+            continue;
+        }
+        let _ = std::fs::copy(&file, dir.join(format!("{name}.damaged")));
+        let found = list(dir).into_iter().find_map(|backup| Some((whole(&backup.folder.join(name))?, backup.says)));
+        mended.push(match found {
+            Some((bytes, says)) if write_whole(&file, &bytes).is_ok() => format!("{name} was damaged, and brought back from the backup of {says}"),
+            _ => format!("{name} was damaged, and no backup had it"),
+        });
+    }
+    mended
 }
 
 /// Looks once an hour whether it is time, for as long as the program runs.
@@ -326,6 +342,20 @@ mod tests {
     fn the_time_is_said_the_way_people_say_it() {
         assert_eq!(told(2026, 12, 27, 18, 4, 9), ("2026-12-27 18.04.09".to_string(), "Dec 27, 2026, 6:04 PM".to_string()));
         assert_eq!((told(2027, 1, 2, 0, 30, 0).1, told(2027, 1, 2, 12, 0, 0).1), ("Jan 2, 2027, 12:30 AM".to_string(), "Jan 2, 2027, 12:00 PM".to_string()));
+    }
+
+    #[test]
+    fn a_damaged_file_comes_back_from_the_newest_backup_that_has_it() {
+        let dir = place("mend");
+        make_at(&dir, Why::Asked, 100, &at(1)).unwrap();
+        assert!(mend(&dir).is_empty(), "nothing is wrong yet");
+        std::fs::write(dir.join("look.json"), [0u8; 12]).unwrap();
+        std::fs::write(dir.join("mouse.json"), "").unwrap();
+        let mended = mend(&dir);
+        assert_eq!(mended, ["look.json was damaged, and brought back from the backup of then", "mouse.json was damaged, and no backup had it"]);
+        assert_eq!(std::fs::read_to_string(dir.join("look.json")).unwrap(), "{\"a\":1}");
+        assert!(dir.join("look.json.damaged").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

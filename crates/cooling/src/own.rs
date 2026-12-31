@@ -88,13 +88,15 @@ pub struct Spot {
     pub down: f32,
     pub round: f32,
     pub grain: f32,
+    /// On a keyboard: where it sits there, in keys across and rows down.
+    pub keys: Option<(f32, f32)>,
 }
 
 impl From<(f32, f32)> for Spot {
     /// A light that isn't on a fan: round is round the middle of the picture.
     fn from((across, down): (f32, f32)) -> Spot {
         let round = (across - 0.5).atan2(0.5 - down) / std::f32::consts::TAU;
-        Spot { across, down, round: round.rem_euclid(1.0), grain: scattered(across + down * 3.7, 0) }
+        Spot { across, down, round: round.rem_euclid(1.0), grain: scattered(across + down * 3.7, 0), keys: None }
     }
 }
 
@@ -102,6 +104,11 @@ impl From<(f32, f32)> for Spot {
 const FAN_REACH: f32 = 0.075;
 
 impl Spot {
+    /// A light of a keyboard that has `lights` of them.
+    pub fn on_keyboard((across, down): (f32, f32), lights: usize) -> Spot {
+        Spot { keys: Some(crate::live::on_keys(across, down, lights)), ..Spot::from((across, down)) }
+    }
+
     /// A light on a fan (or the cooler) at `across` and `down`, `round` of the way round it.
     pub fn on_fan(across: f32, down: f32, round: f32) -> Spot {
         let (sine, cosine) = (round * std::f32::consts::TAU).sin_cos();
@@ -110,6 +117,7 @@ impl Spot {
             down: (down - cosine * FAN_REACH * 1.28).clamp(0.0, 1.0),
             round: round.rem_euclid(1.0),
             grain: scattered(across + down * 3.7 + round * 7.3, 0),
+            keys: None,
         }
     }
 }

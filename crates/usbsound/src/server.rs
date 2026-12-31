@@ -111,7 +111,8 @@ impl Server {
                             let _ = client(&shared, stream);
                         });
                     }
-                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                    // A driver asks once for a device and then stays: a tenth of a second is soon enough.
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
                 }
             }
         })?;
@@ -305,8 +306,12 @@ fn attached(device: &Arc<Held>, mut stream: TcpStream, live: fn()) -> io::Result
             }
         }
     })();
-    waiting.over.store(true, Ordering::Relaxed);
-    waiting.changed.notify_all();
+    {
+        // Said with the queue held, so the clock can't miss it on its way to sleep.
+        let _queue = held(&waiting.queue);
+        waiting.over.store(true, Ordering::Relaxed);
+        waiting.changed.notify_all();
+    }
     let _ = pacer.join();
     let _ = stream.shutdown(Shutdown::Both);
     outcome
@@ -330,7 +335,7 @@ fn pace(device: &Held, out: &Mutex<TcpStream>, waiting: &Waiting) {
                 if let Some(first) = queue.front() {
                     break (first.seq, first.slots.len() as u32);
                 }
-                queue = waiting.changed.wait_timeout(queue, Duration::from_millis(50)).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+                queue = waiting.changed.wait_timeout(queue, Duration::from_secs(1)).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
             }
         };
         let now = Instant::now();

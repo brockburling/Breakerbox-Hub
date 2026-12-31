@@ -13,6 +13,8 @@ struct Editing {
     name: String,
     covers: Vec<Covers>,
     shortcut: Option<crate::hotkeys::Shortcut>,
+    /// The time of day it is switched to by itself.
+    at: Option<(u8, u8)>,
     /// The keys for the shortcut are being waited for.
     catching: bool,
     note: String,
@@ -34,7 +36,7 @@ impl Shown {
         let mut shown = Shown { all: Profiles::load(dir), ..Shown::default() };
         // For a picture: `BREAKERBOX_SHOTS_CHANGES` as `menu` or `profile`.
         if let Some(what) = std::env::var("BREAKERBOX_SHOTS_CHANGES").ok().filter(|what| what == "menu" || what == "profile") {
-            let named = |name: &str| Profile { name: name.into(), covers: vec![Covers::Sound, Covers::Lights, Covers::Cooling], sets: Default::default(), shortcut: crate::hotkeys::Shortcut::from_name("F9", false, false, false) };
+            let named = |name: &str| Profile { name: name.into(), covers: vec![Covers::Sound, Covers::Lights, Covers::Cooling], sets: Default::default(), shortcut: crate::hotkeys::Shortcut::from_name("F9", false, false, false), at: None };
             shown.all = Profiles { all: ["Gaming", "Streaming", "Work"].map(named).to_vec(), active: Some("Streaming".into()) };
             shown.pictured = what == "menu";
             shown.picked = (what == "menu").then(|| ("Streaming".to_string(), None));
@@ -137,7 +139,7 @@ impl Panel {
             ui.separator();
         }
         if ui.button("New profile").clicked() {
-            change = Some(Editing { of: None, name: String::new(), covers: vec![Covers::Sound, Covers::Lights], shortcut: None, catching: false, note: String::new() });
+            change = Some(Editing { of: None, name: String::new(), covers: vec![Covers::Sound, Covers::Lights], shortcut: None, at: None, catching: false, note: String::new() });
         }
         if !self.profiles.all.all.is_empty() {
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -217,6 +219,7 @@ impl Panel {
             if editing.of.is_some() {
                 ui.add_space(2.0);
                 shortcut(ui, l, &mut editing);
+                time_of_day(ui, &mut editing);
             }
             if !editing.note.is_empty() {
                 ui.label(RichText::new(&editing.note).color(l.second));
@@ -284,7 +287,7 @@ impl Panel {
                         }
                     });
                     if let Some(profile) = all.all.iter_mut().find(|profile| profile.name == name) {
-                        profile.shortcut = editing.shortcut;
+                        (profile.shortcut, profile.at) = (editing.shortcut, editing.at);
                     }
                     Ok(())
                 }
@@ -293,6 +296,10 @@ impl Panel {
         match result {
             Ok(()) => {
                 all.save(&self.dir);
+                let times = |profiles: &Profiles| profiles.all.iter().map(|profile| (profile.name.clone(), profile.at)).collect::<Vec<_>>();
+                if self.shots.is_none() && times(&all) != times(&self.profiles.all) {
+                    profiles::times_changed(&self.dir, &all);
+                }
                 self.profiles.all = all;
                 self.profiles_changed();
             }
@@ -315,7 +322,33 @@ impl Panel {
 }
 
 fn editing(profile: &Profile) -> Editing {
-    Editing { of: Some(profile.name.clone()), name: profile.name.clone(), covers: profile.covers.clone(), shortcut: profile.shortcut, catching: false, note: String::new() }
+    Editing { of: Some(profile.name.clone()), name: profile.name.clone(), covers: profile.covers.clone(), shortcut: profile.shortcut, at: profile.at, catching: false, note: String::new() }
+}
+
+/// An hour of the day, as people here say it.
+fn hour_said(hour: u8) -> String {
+    format!("{} {}", (hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" })
+}
+
+/// The time of day a profile is switched to by itself, if any.
+fn time_of_day(ui: &mut egui::Ui, editing: &mut Editing) {
+    ui.horizontal(|ui| {
+        let mut on = editing.at.is_some();
+        if tick_box(ui, &mut on, "Switch to this profile every day at").on_hover_text("Breakerbox switches to this profile at this time. If your PC was off then, Breakerbox switches when it starts.").changed() {
+            editing.at = on.then_some((22, 0));
+        }
+        let Some((hour, minute)) = editing.at.as_mut() else { return };
+        egui::ComboBox::from_id_salt("profile hour").selected_text(hour_said(*hour)).width(70.0).show_ui(ui, |ui| {
+            for each in 0..24 {
+                ui.selectable_value(hour, each, hour_said(each));
+            }
+        });
+        egui::ComboBox::from_id_salt("profile minute").selected_text(format!(":{minute:02}")).width(52.0).show_ui(ui, |ui| {
+            for each in (0..60).step_by(5) {
+                ui.selectable_value(minute, each, format!(":{each:02}"));
+            }
+        });
+    });
 }
 
 fn shortcut(ui: &mut egui::Ui, l: &Look, editing: &mut Editing) {

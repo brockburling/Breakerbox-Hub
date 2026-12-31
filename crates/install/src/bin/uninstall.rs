@@ -2,7 +2,7 @@
 //! `Uninstall.exe`, and Windows' list of installed apps starts it.
 //!
 //! A program can't delete its own file while it runs, so the work is done
-//! by a copy of this program in the temp folder: the one in the install
+//! by a copy of this program outside that folder: the one in the install
 //! folder asks, makes the copy, starts it and ends.
 //!
 //! `--quiet`: no questions and no messages (settings are kept).
@@ -50,7 +50,7 @@ fn main() -> ExitCode {
 }
 
 /// The program in the install folder: asks, then hands the work to a copy
-/// of itself in the temp folder.
+/// of itself outside that folder.
 fn ask_and_hand_over(confirmed: bool, mut remove_settings: bool, quiet: bool) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|err| format!("Couldn't find this program's own file: {err}"))?;
     let dir = me.parent().ok_or("This program isn't in a folder.")?.to_path_buf();
@@ -78,7 +78,7 @@ fn ask_and_hand_over(confirmed: bool, mut remove_settings: bool, quiet: bool) ->
     }
 
     sweep_old_copies();
-    let copy = std::env::temp_dir().join(format!("{COPY_PREFIX}{}.exe", std::process::id()));
+    let copy = copies_folder().join(format!("{COPY_PREFIX}{}.exe", std::process::id()));
     std::fs::copy(&me, &copy).map_err(|err| format!("Couldn't get ready to remove Breakerbox Hub: {err}"))?;
     let mut worker = Command::new(&copy);
     worker.arg("--remove-from").arg(&dir);
@@ -92,23 +92,30 @@ fn ask_and_hand_over(confirmed: bool, mut remove_settings: bool, quiet: bool) ->
     Ok(())
 }
 
-/// What the working copies in the temp folder are named.
+/// What the working copies are named.
 const COPY_PREFIX: &str = "Breakerbox-Uninstall-";
 
-/// Whether a file is one of this program's working copies: in the temp
-/// folder, under the name they are given.
-fn is_working_copy(file: &Path) -> bool {
-    let tidy = |folder: &Path| folder.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
-    let in_temp = file.parent().is_some_and(|folder| tidy(folder) == tidy(&std::env::temp_dir()));
-    let name = file.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-    in_temp && name.starts_with(&COPY_PREFIX.to_lowercase()) && name.ends_with(".exe")
+/// Where a working copy goes. One that runs with Windows' permission goes
+/// where that takes permission too: anyone can change what is in the temp
+/// folder, or leave a library beside the copy for it to load.
+fn copies_folder() -> PathBuf {
+    if is_elevated() && let Ok(folder) = breakerbox_install::program_files() { folder } else { std::env::temp_dir() }
 }
 
-/// Clears away working copies left in the temp folder by earlier runs
+/// Whether a file is one of this program's working copies: in a folder
+/// they are put in, under the name they are given.
+fn is_working_copy(file: &Path) -> bool {
+    let tidy = |folder: &Path| folder.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    let in_place = file.parent().is_some_and(|folder| [std::env::temp_dir(), copies_folder()].iter().any(|place| tidy(folder) == tidy(place)));
+    let name = file.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+    in_place && name.starts_with(&COPY_PREFIX.to_lowercase()) && name.ends_with(".exe")
+}
+
+/// Clears away working copies left by earlier runs
 /// (each one can't delete itself, and Windows only clears it at a restart
 /// when it has permission to).
 fn sweep_old_copies() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    let entries = [std::env::temp_dir(), copies_folder()].into_iter().filter_map(|folder| std::fs::read_dir(folder).ok()).flatten();
     for entry in entries.flatten() {
         if is_working_copy(&entry.path()) {
             let _ = std::fs::remove_file(entry.path());
@@ -138,7 +145,7 @@ fn undo_in_windows(dir: &Path) {
     }
 }
 
-/// The copy in the temp folder: does the removing.
+/// The working copy: does the removing.
 fn remove(dir: &Path, remove_settings: bool, quiet: bool) -> Result<(), String> {
     undo_in_windows(dir);
     // Windows' tasks that start this Breakerbox with permission, if it

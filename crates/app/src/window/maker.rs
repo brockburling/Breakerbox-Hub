@@ -26,7 +26,7 @@ impl Panel {
         let mut open: Option<(LightLayer, Option<String>)> = None;
         let mut gone: Option<String> = None;
         ui.horizontal_wrapped(|ui| {
-            for (effect, name) in [(LightEffect::Steady, "Steady"), (LightEffect::Breathing, "Breathing"), (LightEffect::Cycle, "Color cycle"), (LightEffect::Rainbow, "Rainbow wave"), (LightEffect::Wave, "Wave"), (LightEffect::Pulse, "Pulse"), (LightEffect::Watercolor, "Watercolor")] {
+            for (effect, name) in [(LightEffect::Steady, "Steady"), (LightEffect::Breathing, "Breathing"), (LightEffect::Cycle, "Color cycle"), (LightEffect::Rainbow, "Rainbow wave"), (LightEffect::Wave, "Wave"), (LightEffect::Pulse, "Pulse"), (LightEffect::Watercolor, "Watercolor"), (LightEffect::Screen, "Screen colors"), (LightEffect::Keys, "Key presses")] {
                 if ui.selectable_label(lights.own.is_none() && lights.effect == effect, name).clicked() {
                     (lights.effect, lights.own) = (effect, None);
                 }
@@ -60,7 +60,7 @@ impl Panel {
                         ui.close();
                     }
                 };
-                button.on_hover_text("Right-click to edit, copy or delete it.").context_menu(&mut menu);
+                button.on_hover_text("Right-click to edit, copy or delete this effect.").context_menu(&mut menu);
             }
             let full = self.made.all.len() >= crate::made::MOST;
             ui.add_enabled_ui(!full, |ui| {

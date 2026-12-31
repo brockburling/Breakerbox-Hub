@@ -5,7 +5,7 @@
 use crate::{FanSetting, Follows, Now, Rule, target};
 use breakerbox_link::{Attached, Hub, HubError, Kind, Transport};
 use std::collections::BTreeMap;
-use crate::effects::{Effect, color_at};
+use crate::effects::Effect;
 use std::time::{Duration, Instant};
 
 /// The lights on the hub: one colour for everything, a colour of its own
@@ -395,7 +395,7 @@ fn light_of<'a>(lights: &'a Lights, shown: Option<&'a str>, attached: &[Attached
         if let Some(layered) = crate::layers::stack_any(&lights.layers, &[&thing.serial, crate::layers::HUB, ring], seconds, spot) {
             return layered.map(|part| (part as f32 * bright).round() as u8);
         }
-        color_at(lights.effect, base, seconds, across, lights.speed).map(|part| (part as f32 * bright).round() as u8)
+        crate::effects::color_on(lights.effect, base, seconds, spot, lights.speed).map(|part| (part as f32 * bright).round() as u8)
     }
 }
 

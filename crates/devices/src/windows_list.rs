@@ -76,34 +76,52 @@ impl Lister for WindowsLister {
         found
     }
 
+    /// Several parts of Breakerbox ask this about once a second each:
+    /// one list serves all who ask within the same moment.
     fn running(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        // SAFETY: asks for a snapshot of every process; no pointers.
-        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-        if snapshot == INVALID_HANDLE_VALUE {
-            return names;
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        static LAST: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((at, names)) = last.as_ref()
+            && at.elapsed() < Duration::from_millis(500)
+        {
+            return names.clone();
         }
-        // SAFETY: an all-zero PROCESSENTRY32W with its size set is what
-        // the calls expect to fill in.
-        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        // SAFETY: `snapshot` is live and `entry` is ours, here and below.
-        let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
-        while more {
-            let name = text(&entry.szExeFile);
-            let cut = name.len().saturating_sub(4);
-            let bare = if name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case(".exe") {
-                name[..cut].to_string()
-            } else {
-                name
-            };
-            names.push(bare);
-            more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
-        }
-        // SAFETY: `snapshot` is ours to close and isn't used again.
-        unsafe { CloseHandle(snapshot) };
+        let names = programs();
+        *last = Some((Instant::now(), names.clone()));
         names
     }
+}
+
+/// Every program running now, by its file's name without ".exe".
+fn programs() -> Vec<String> {
+    let mut names = Vec::new();
+    // SAFETY: asks for a snapshot of every process; no pointers.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return names;
+    }
+    // SAFETY: an all-zero PROCESSENTRY32W with its size set is what
+    // the calls expect to fill in.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: `snapshot` is live and `entry` is ours, here and below.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while more {
+        let name = text(&entry.szExeFile);
+        let cut = name.len().saturating_sub(4);
+        let bare = if name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case(".exe") {
+            name[..cut].to_string()
+        } else {
+            name
+        };
+        names.push(bare);
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: `snapshot` is ours to close and isn't used again.
+    unsafe { CloseHandle(snapshot) };
+    names
 }
 
 #[cfg(test)]

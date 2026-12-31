@@ -1,29 +1,41 @@
-//! NZXT's coolers and fan controllers, for the engine: a `Cooler` like
-//! the one for Corsair's hub, and the choice between the two by what is
-//! plugged in. The device is listened to on a thread of its own, since
-//! it says how it is doing only twice a second.
+//! Boxes of fans that aren't Corsair's iCUE LINK hub, for the engine:
+//! NZXT's coolers and fan controllers, and Corsair's Commander Pro and
+//! Commander Core family. A `Cooler` like the one for the hub, and the
+//! choice between them by what is plugged in. The device is listened to
+//! on a thread of its own, since some say how they are doing only twice
+//! a second.
 
 use crate::engine::Cooler;
 use breakerbox_cooling::keeper::{Lights, Reads, STEADY_FAN, STEADY_PUMP};
 use breakerbox_cooling::{Curve, FanSetting, Follows, Now, Rule, target};
 use breakerbox_core::{Cooling, CoolingState, FanInfo};
-use breakerbox_gear::nzxt::{Nzxt, Turning};
+use breakerbox_gear::Turns;
+use breakerbox_gear::nzxt::Turning;
 use breakerbox_link::Kind;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// How the serial of everything on NZXT gear starts.
-pub const NZXT: &str = "nzxt:";
+/// How the serial of everything on such a box starts, by its maker.
+const STARTS: [&str; 2] = ["nzxt:", "corsair:"];
 /// This many times running without a word, and it is looked for afresh.
 const MISSES: u8 = 6;
+/// What the lights of a box go by in the lighting.
+pub const LIGHTS_KEY: &str = "box:lights";
 
-pub type Opener = Box<dyn FnMut() -> Option<(u16, Nzxt)> + Send>;
+/// Whether a fan or pump is on such a box, going by its serial.
+pub fn on_box(serial: &str) -> bool {
+    STARTS.iter().any(|start| serial.starts_with(start))
+}
+
+/// Opens the box that is plugged in: what its fans go by, and itself.
+pub type Opener = Box<dyn FnMut() -> Option<(String, Box<dyn Turns>)> + Send>;
 
 #[derive(Default)]
 struct State {
-    here: Option<u16>,
+    /// What its fans go by ("nzxt:3008"), while there is one.
+    here: Option<String>,
     all: Vec<Turning>,
     liquid: Option<f32>,
     /// The speed each place is to have.
@@ -33,41 +45,125 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     stop: AtomicBool,
+    /// Colors for the lights it has itself, waiting to be sent, and word that there are some.
+    colors: Mutex<Option<Vec<[u8; 3]>>>,
+    rung: Condvar,
+    /// Its name, and how many lights each of its ports has.
+    lights: (String, Vec<usize>),
 }
 
 impl Shared {
+    fn new(state: State, lights: (String, Vec<usize>)) -> Shared {
+        Shared { state: Mutex::new(state), stop: AtomicBool::new(false), colors: Mutex::new(None), rung: Condvar::new(), lights }
+    }
+
     fn held(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
-/// Listens to the device and gives it its speeds, until told to stop.
-fn keep(mut nzxt: Nzxt, shared: &Shared) {
-    let (mut given, mut misses) = (BTreeMap::<u8, u8>::new(), 0u8);
-    while !shared.stop.load(Relaxed) {
-        let heard = nzxt.listen().is_ok() && nzxt.turning().iter().any(|one| one.rpm.is_some());
-        misses = if heard { 0 } else { misses + 1 };
-        if misses >= MISSES {
-            break;
+/// The box being run right now, for its lights.
+static RUNNING: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
+
+fn running() -> MutexGuard<'static, Option<Arc<Shared>>> {
+    RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The lights of the box being run, where it has lights that can only
+/// be lit through it (a Commander Core's): a device like any other to
+/// the lighting, for as long as the box is run.
+pub fn lights() -> Option<Box<dyn breakerbox_gear::Lit>> {
+    let shared = running().clone().filter(|shared| !shared.lights.1.is_empty() && !shared.stop.load(Relaxed))?;
+    // Each port's lights in a row of their own, the ports side by side.
+    let ports = shared.lights.1.len();
+    let spots = shared.lights.1.iter().enumerate().flat_map(|(port, count)| (0..*count).map(move |light| ((port as f32 + (light as f32 + 0.5) / *count as f32) / ports as f32, 0.5))).collect();
+    Some(Box::new(BoxLights { name: shared.lights.0.clone(), spots, shared }))
+}
+
+/// Whether those lights are there to be lit right now.
+pub fn lights_here() -> bool {
+    running().as_ref().is_some_and(|shared| !shared.lights.1.is_empty() && !shared.stop.load(Relaxed))
+}
+
+struct BoxLights {
+    name: String,
+    spots: Vec<(f32, f32)>,
+    shared: Arc<Shared>,
+}
+
+impl breakerbox_gear::Lit for BoxLights {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind(&self) -> breakerbox_gear::Kind {
+        breakerbox_gear::Kind::Hub
+    }
+
+    fn spots(&self) -> &[(f32, f32)] {
+        &self.spots
+    }
+
+    /// Left for the thread that has the box, which sends them between its other work.
+    fn show(&mut self, colors: &[[u8; 3]]) -> Result<(), String> {
+        if self.shared.stop.load(Relaxed) {
+            return Err("its fans aren't run by Breakerbox anymore".into());
         }
-        let wanted = {
-            let mut state = shared.held();
-            (state.all, state.liquid) = (nzxt.turning().to_vec(), nzxt.liquid);
-            state.wanted.clone()
-        };
-        // Only a change is sent.
-        for (place, percent) in wanted {
-            if given.get(&place) != Some(&percent) && nzxt.set(place, percent).is_ok() {
-                given.insert(place, percent);
+        *self.shared.colors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(colors.to_vec());
+        self.shared.rung.notify_all();
+        Ok(())
+    }
+}
+
+/// Listens to the device and gives it its speeds and colors, until told to stop.
+fn keep(mut fans: Box<dyn Turns>, shared: &Shared) {
+    let (mut given, mut misses) = (BTreeMap::<u8, u8>::new(), 0u8);
+    let pace = Duration::from_millis(fans.pace());
+    let mut listened: Option<Instant> = None;
+    while !shared.stop.load(Relaxed) {
+        if listened.is_none_or(|at| at.elapsed() >= pace) {
+            listened = Some(Instant::now());
+            let heard = {
+                let _listening = crate::log::doing(&format!("listening to {}", fans.name()), Duration::from_secs(3));
+                fans.listen()
+            };
+            if let Err(why) = &heard {
+                crate::log::stands("cooling box", &format!("{} isn't answering: {why}", fans.name()));
+            }
+            let heard = heard.is_ok() && fans.turning().iter().any(|one| one.rpm.is_some());
+            misses = if heard { 0 } else { misses + 1 };
+            if misses >= MISSES {
+                break;
+            }
+            let wanted = {
+                let mut state = shared.held();
+                (state.all, state.liquid) = (fans.turning().to_vec(), fans.liquid());
+                state.wanted.clone()
+            };
+            // Only a change is sent.
+            for (place, percent) in wanted {
+                if given.get(&place) != Some(&percent) && fans.set(place, percent).is_ok() {
+                    given.insert(place, percent);
+                }
             }
         }
-        std::thread::sleep(Duration::from_millis(200));
+        // Its own lights, as soon as there are colors for them; else asleep until the next listen.
+        let waiting = shared.colors.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let left = pace.saturating_sub(listened.map_or(pace, |at| at.elapsed())).max(Duration::from_millis(5));
+        let mut waiting = if waiting.is_none() { shared.rung.wait_timeout(waiting, left).map_or_else(|poisoned| poisoned.into_inner().0, |woken| woken.0) } else { waiting };
+        let colors = waiting.take();
+        drop(waiting);
+        if let Some(colors) = colors {
+            let _ = fans.show(&colors);
+        }
     }
-    nzxt.leave_safe();
+    crate::log::say("cooling", &format!("{} is let go of", fans.name()));
+    fans.leave_safe();
+    shared.stop.store(true, Relaxed);
     *shared.held() = State::default();
 }
 
-/// NZXT gear in Breakerbox's charge.
+/// Such a box in Breakerbox's charge.
 struct Keeper {
     open: Opener,
     shared: Arc<Shared>,
@@ -79,9 +175,15 @@ struct Keeper {
 impl Keeper {
     fn let_go(&mut self) {
         self.shared.stop.store(true, Relaxed);
+        self.shared.rung.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        let mut running = running();
+        if running.as_ref().is_some_and(|has| Arc::ptr_eq(has, &self.shared)) {
+            *running = None;
+        }
+        drop(running);
         self.last.clear();
         self.looked = None;
     }
@@ -96,23 +198,25 @@ impl Keeper {
         }
         self.let_go();
         self.looked = Some(Instant::now());
-        let Some((pid, nzxt)) = (self.open)() else { return false };
-        let shared = Arc::new(Shared { state: Mutex::new(State { here: Some(pid), all: nzxt.turning().to_vec(), ..State::default() }), stop: AtomicBool::new(false) });
+        let Some((start, fans)) = (self.open)() else { return false };
+        crate::log::say("cooling", &format!("running the fans on {} ({start}): {} fans and pumps, {} lights", fans.name(), fans.turning().len(), fans.lights().iter().sum::<usize>()));
+        let shared = Arc::new(Shared::new(State { here: Some(start), all: fans.turning().to_vec(), ..State::default() }, (fans.name().to_string(), fans.lights().to_vec())));
         self.shared = shared.clone();
-        self.thread = std::thread::Builder::new().name("nzxt".into()).spawn(move || keep(nzxt, &shared)).ok();
+        *running() = Some(shared.clone());
+        self.thread = std::thread::Builder::new().name("fan box".into()).spawn(move || keep(fans, &shared)).ok();
         self.thread.is_some()
     }
 
     fn round(&mut self, settings: &[FanSetting], reads: &Reads) -> Cooling {
         let mut state = self.shared.held();
-        let pid = state.here.unwrap_or_default();
+        let start = state.here.clone().unwrap_or_default();
         let mut fans = Vec::new();
         for (at, one) in state.all.clone().into_iter().enumerate() {
             // Nothing plugged in there.
             if one.rpm.is_none() && !one.pump {
                 continue;
             }
-            let serial = format!("{NZXT}{pid:04x}:{}", one.place);
+            let serial = format!("{start}:{}", one.place);
             let kind = if one.pump { Kind::Cooler } else { Kind::Fan };
             let own = settings.iter().find(|setting| setting.serial == serial).cloned();
             let setting = own.unwrap_or_else(|| {
@@ -136,18 +240,20 @@ impl Drop for Keeper {
     }
 }
 
-/// Corsair's hub where there is one; NZXT's gear where there isn't.
+/// Corsair's iCUE LINK hub where there is one; another box of fans where there isn't.
 pub struct Either {
     hub: Box<dyn Cooler>,
     nzxt: Keeper,
     /// Whether NZXT CAM is running.
     cam: Box<dyn FnMut() -> bool + Send>,
+    /// Whose box is plugged in, by the maker's number, if any: asked while another program may have it.
+    whose: Box<dyn FnMut() -> Option<u16> + Send>,
 }
 
 impl Either {
-    pub fn new(hub: Box<dyn Cooler>, open: Opener, cam: impl FnMut() -> bool + Send + 'static) -> Either {
-        let nzxt = Keeper { open, shared: Arc::new(Shared { state: Mutex::default(), stop: AtomicBool::new(false) }), thread: None, last: BTreeMap::new(), looked: None };
-        Either { hub, nzxt, cam: Box::new(cam) }
+    pub fn new(hub: Box<dyn Cooler>, open: Opener, cam: impl FnMut() -> bool + Send + 'static, whose: impl FnMut() -> Option<u16> + Send + 'static) -> Either {
+        let nzxt = Keeper { open, shared: Arc::new(Shared::new(State::default(), Default::default())), thread: None, last: BTreeMap::new(), looked: None };
+        Either { hub, nzxt, cam: Box::new(cam), whose: Box::new(whose) }
     }
 }
 
@@ -161,12 +267,23 @@ impl Cooler for Either {
             }
             return hub;
         }
-        if (self.cam)() {
-            // Its own app has it. Said only where there is one to have.
-            let had = self.nzxt.thread.is_some();
-            self.nzxt.let_go();
-            self.nzxt.shared.held().here = None;
-            return if had || breakerbox_gear::nzxt_here() { Cooling::only(CoolingState::HeldBy("NZXT CAM".into())) } else { hub };
+        // Its maker's own app has it: NZXT CAM, or iCUE for a Commander. Said only where there is one to have.
+        let cam = (self.cam)();
+        if cam || holder.is_some() {
+            let whose = (self.whose)();
+            let app = match whose {
+                Some(breakerbox_gear::nzxt::VENDOR) if cam => Some("NZXT CAM".to_string()),
+                Some(breakerbox_gear::commander::VENDOR) => holder.map(str::to_string),
+                _ => None,
+            };
+            if let Some(app) = app {
+                self.nzxt.let_go();
+                self.nzxt.shared.held().here = None;
+                return Cooling::only(CoolingState::HeldBy(app));
+            }
+            if whose.is_none() {
+                return hub;
+            }
         }
         if self.nzxt.here() { self.nzxt.round(settings, reads) } else { hub }
     }
@@ -199,6 +316,7 @@ impl Cooler for Either {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use breakerbox_gear::nzxt::Nzxt;
     use breakerbox_gear::pretend::repeating;
 
     struct NoHub;
@@ -220,7 +338,7 @@ mod tests {
         let mut wire = Some(wire);
         let running = Arc::new(AtomicBool::new(false));
         let cam = running.clone();
-        let mut cooler = Either::new(Box::new(NoHub), Box::new(move || Some((0x3008, Nzxt::new(0x3008, wire.take()?).ok()?))), move || cam.load(Relaxed));
+        let mut cooler = Either::new(Box::new(NoHub), Box::new(move || Some(("nzxt:3008".to_string(), Box::new(Nzxt::new(0x3008, wire.take()?).ok()?) as Box<dyn Turns>))), move || cam.load(Relaxed), || Some(breakerbox_gear::nzxt::VENDOR));
         let fan = FanSetting { serial: "nzxt:3008:1".into(), rules: vec![Rule { follows: Follows::Gpu, curve: Curve::new(vec![(40.0, 30), (80.0, 90)]) }], tuning: Default::default() };
         let reads = Reads { gpu: Some(60.0), ..Reads::default() };
         let began = Instant::now();

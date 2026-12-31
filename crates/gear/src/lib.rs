@@ -12,14 +12,17 @@
 //! and only when it changes.
 
 pub mod deck;
+pub mod commander;
 pub mod gigabyte;
 pub mod headset;
+pub mod hubs;
 pub mod jpeg;
 mod keys;
 mod keys_more;
 pub mod lamps;
 pub mod logitech;
 pub mod makers;
+pub mod net;
 pub mod nzxt;
 pub mod pad_names;
 pub mod pads;
@@ -37,6 +40,37 @@ pub trait Wire: Send {
     fn set_feature(&mut self, report: &[u8]) -> Result<(), String>;
     /// Asks for feature report `number`, `size` bytes long with its number.
     fn get_feature(&mut self, number: u8, size: usize) -> Result<Vec<u8>, String>;
+    /// Forgets what the device said and nobody read.
+    fn flush(&mut self) {}
+}
+
+/// Something that turns fans, and maybe a pump: asked how they are doing, and told how fast each is to turn.
+pub trait Turns: Send {
+    fn name(&self) -> &str;
+    /// The pump and the fans, as last heard.
+    fn turning(&self) -> &[nzxt::Turning];
+    /// How warm its liquid is, where it has any and says.
+    fn liquid(&self) -> Option<f32> {
+        None
+    }
+    /// Takes in what it says of itself.
+    fn listen(&mut self) -> Result<(), String>;
+    /// Gives one of them a speed, in percent.
+    fn set(&mut self, place: u8, percent: u8) -> Result<(), String>;
+    /// Before Breakerbox lets go: its own settings again, or speeds that are safe with nothing watching.
+    fn leave_safe(&mut self);
+    /// How long between two listens, in thousandths of a second.
+    fn pace(&self) -> u64 {
+        200
+    }
+    /// Lights it has that can only be lit through it: how many on each of its ports that has any.
+    fn lights(&self) -> &[usize] {
+        &[]
+    }
+    /// Shows a color on each of those lights, port after port.
+    fn show(&mut self, _: &[[u8; 3]]) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// What a device is, for its name on the page and its card on Home.
@@ -47,6 +81,10 @@ pub enum Kind {
     Mat,
     Headset,
     Controller,
+    /// A hub that fans and strips are on.
+    Hub,
+    /// Lights and nothing else: a strip, a lamp, a room's bulbs.
+    Lights,
     Other,
 }
 
@@ -73,6 +111,10 @@ pub trait Lit: Send {
     }
     /// Its own lighting again, where the device has a way back to it.
     fn let_go(&mut self) {}
+    /// Something that happened since this was last asked and is worth writing down.
+    fn note(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Lights in rows, evenly spread.
@@ -84,10 +126,15 @@ fn grid(rows: usize, across: usize) -> Vec<(f32, f32)> {
 #[cfg(windows)]
 mod real;
 #[cfg(windows)]
-pub use real::{Found, FoundPad, PadSort, headsets, look, nzxt_here, open, open_headset, open_nzxt, open_wire, pads_here};
+pub use real::{Found, FoundPad, PadSort, fan_box_here, headsets, look, look_all, nzxt_here, open, open_fan_box, open_headset, open_razer_mouse, open_wire, pads_here, razer_mouse_here};
 
 /// Elsewhere there is no list to look through.
 #[cfg(not(windows))]
 pub fn nzxt_here() -> bool {
     false
+}
+
+#[cfg(not(windows))]
+pub fn fan_box_here() -> Option<u16> {
+    None
 }

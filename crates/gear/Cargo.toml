@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 breakerbox-mouse = { path = "../mouse" }
+# For what lights on the home network say and are told (already part of the app).
+serde_json = "1"
 
 [target."cfg(windows)".dependencies]
 breakerbox-hid = { path = "../hid" }

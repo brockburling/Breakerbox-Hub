@@ -10,6 +10,14 @@ use std::time::{Duration, Instant};
 
 const LOOK: Duration = Duration::from_secs(4);
 const BATTERY: Duration = Duration::from_secs(30);
+/// How often it is asked while something goes by whether it is switched on.
+const BATTERY_CLOSELY: Duration = Duration::from_secs(8);
+static CLOSELY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Has the headset asked more often whether it is switched on: the sound goes elsewhere while it isn't.
+pub fn closely(wanted: bool) {
+    CLOSELY.store(wanted, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// What the user chose on a headset. Kept in `headsets.json`.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -75,7 +83,7 @@ fn save(dir: &std::path::Path, kept: &Kept) {
     if let Ok(text) = serde_json::to_string_pretty(kept)
         && std::fs::create_dir_all(dir).is_ok()
     {
-        let _ = std::fs::write(dir.join("headsets.json"), text);
+        let _ = breakerbox_core::write_whole(&dir.join("headsets.json"), text.as_bytes());
     }
     crate::changes::ring();
 }
@@ -121,10 +129,14 @@ pub fn start(dir: PathBuf) {
                                     for set in all_of(&chosen) {
                                         let _ = headset.set(&set);
                                     }
+                                    crate::log::stands("headset", &format!("{} ({key}) found", headset.name()));
                                     *held(&seat.now) = Some(Now { name: headset.name().into(), can: headset.can(), battery: None, chosen, says: None });
                                     (open, battery_at) = (Some((key, headset)), None);
                                 }
-                                Err(why) => *held(&seat.now) = Some(Now { name: found.model.name.into(), can: Can::default(), battery: None, chosen: Chosen::default(), says: Some(format!("The headset couldn't be reached: {why}.")) }),
+                                Err(why) => {
+                                    crate::log::stands("headset", &format!("{} couldn't be reached: {why}", found.model.name));
+                                    *held(&seat.now) = Some(Now { name: found.model.name.into(), can: Can::default(), battery: None, chosen: Chosen::default(), says: Some(format!("The headset couldn't be reached: {why}.")) })
+                                }
                             }
                         }
                     }
@@ -151,9 +163,14 @@ pub fn start(dir: PathBuf) {
                     drop(now);
                     save(&seat.dir, &kept);
                 }
-                if headset.can().battery && battery_at.is_none_or(|at| at.elapsed() >= BATTERY) {
+                let every = if CLOSELY.load(std::sync::atomic::Ordering::Relaxed) { BATTERY_CLOSELY } else { BATTERY };
+                if headset.can().battery && battery_at.is_none_or(|at| at.elapsed() >= every) {
+                    let was = held(&seat.now).as_ref().and_then(|now| now.battery);
                     battery_at = Some(Instant::now());
                     let battery = headset.battery().ok();
+                    if (was == Some(Battery::Away)) != (battery == Some(Battery::Away)) {
+                        crate::log::say("headset", if battery == Some(Battery::Away) { "switched off or out of reach" } else { "switched on" });
+                    }
                     // Back from being away: it may have lost what was set.
                     let mut now = held(&seat.now);
                     let was_away = now.as_ref().is_some_and(|now| now.battery == Some(Battery::Away));

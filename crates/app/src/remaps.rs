@@ -110,7 +110,7 @@ pub fn ask(remaps: &[Remap]) -> Result<(), String> {
 const RECORD: &str = "key-remaps.txt";
 
 pub fn note(dir: &std::path::Path, remaps: &[Remap]) {
-    let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(RECORD), told(remaps)));
+    let _ = std::fs::create_dir_all(dir).and_then(|()| breakerbox_core::write_whole(&dir.join(RECORD), told(remaps).as_bytes()));
 }
 
 /// Whether Windows' table is exactly the one Breakerbox stored.
