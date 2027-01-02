@@ -15,6 +15,7 @@ pub mod deck;
 pub mod commander;
 pub mod gigabyte;
 pub mod headset;
+pub mod fifine;
 pub mod hubs;
 pub mod jpeg;
 mod keys;
@@ -28,6 +29,8 @@ pub mod pad_names;
 pub mod pads;
 pub mod pretend;
 pub mod razer;
+pub mod redragon;
+pub mod razer_keys;
 pub mod rongyuan;
 pub mod via;
 
@@ -40,6 +43,10 @@ pub trait Wire: Send {
     fn set_feature(&mut self, report: &[u8]) -> Result<(), String>;
     /// Asks for feature report `number`, `size` bytes long with its number.
     fn get_feature(&mut self, number: u8, size: usize) -> Result<Vec<u8>, String>;
+    /// Asks for what the device last said, as report `number`, instead of waiting for it.
+    fn get_input(&mut self, _number: u8, _size: usize) -> Result<Vec<u8>, String> {
+        Err("can't be asked".to_string())
+    }
     /// Forgets what the device said and nobody read.
     fn flush(&mut self) {}
 }
@@ -85,6 +92,7 @@ pub enum Kind {
     Hub,
     /// Lights and nothing else: a strip, a lamp, a room's bulbs.
     Lights,
+    Microphone,
     Other,
 }
 
@@ -115,6 +123,14 @@ pub trait Lit: Send {
     fn note(&mut self) -> Option<String> {
         None
     }
+    /// What the user has to change for its colors to be seen, where that is known.
+    fn needs(&self) -> Option<&'static str> {
+        None
+    }
+    /// There are other ways to light it, to be tried where its colors aren't seen.
+    fn can_try(&self) -> bool {
+        false
+    }
 }
 
 /// Lights in rows, evenly spread.
@@ -126,7 +142,7 @@ fn grid(rows: usize, across: usize) -> Vec<(f32, f32)> {
 #[cfg(windows)]
 mod real;
 #[cfg(windows)]
-pub use real::{Found, FoundPad, PadSort, fan_box_here, headsets, look, look_all, nzxt_here, open, open_fan_box, open_headset, open_razer_mouse, open_wire, pads_here, razer_mouse_here};
+pub use real::{Found, FoundPad, PadSort, fan_box_here, headsets, look, look_all, nzxt_here, open, open_fan_box, open_headset, open_razer_mouse, open_wire, pads_here, razer_mouse_here, razer_keypad_here, redragon_here, RazerKeypad};
 
 /// Elsewhere there is no list to look through.
 #[cfg(not(windows))]

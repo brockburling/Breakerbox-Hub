@@ -866,7 +866,9 @@ mod real {
                         // Just turned up, or back from being switched off (it then follows its own memory again): its buttons are taken over once more.
                         if kept.live == Some(true) && own.is_some() && (own == Some(true) || !found.live.as_ref().is_some_and(Live::running)) {
                             // (One that didn't take it just now is asked again at the next look.)
-                            if found.go_live(&back).is_ok() {
+                            let went = found.go_live(&back);
+                            crate::log::stands("mouse buttons", &went.as_ref().err().map_or_else(|| "done by Breakerbox".to_string(), |why| format!("not taken: {why} {}", breakerbox_mouse::hidpp::missed())));
+                            if went.is_ok() {
                                 own = Some(false);
                             }
                         }
@@ -874,6 +876,11 @@ mod real {
                             let open = looked.lock().unwrap().elapsed() < WATCHED_FOR;
                             found.listen(open);
                         }
+                        crate::log::stands("mouse", &format!("{} answers, on-board memory {}", found.name, match own {
+                            Some(true) => "on",
+                            Some(false) => "off",
+                            None => "unknown",
+                        }));
                         told.live_note = live_note.clone();
                         told.own_memory = own.or(last.as_ref().and_then(|last| last.own_memory));
                         // Not read yet, on a mouse that stores them: asked for again at each look.
@@ -883,6 +890,10 @@ mod real {
                         told.buttons = found.buttons.clone();
                         told.speeds = found.speeds;
                         (told.profiles, told.profile) = (found.profiles.clone(), found.profile);
+                        // (The one in use can be missing from the mouse's own list: seen on a G502 HERO.)
+                        if let Some(used) = found.profile.filter(|used| !told.profiles.is_empty() && told.profiles.iter().all(|(sector, _)| sector != used)) {
+                            told.profiles.insert(0, (used, format!("Profile {used}")));
+                        }
                         told.profiles_room = found.room;
                         last = Some(told.clone());
                     }
@@ -897,6 +908,9 @@ mod real {
                         let theirs = if plugged { None } else { other_round(&mut other, &dir) };
                         if plugged {
                             other = None;
+                        }
+                        if plugged {
+                            crate::log::stands("mouse", "plugged in, gives no answer");
                         }
                         told = match &last {
                             _ if theirs.is_some() => theirs.unwrap_or_default(),

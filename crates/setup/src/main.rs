@@ -42,7 +42,7 @@ struct Driver {
 const PAWNIO: Driver = Driver {
     installer: include_bytes!(concat!(env!("OUT_DIR"), "/pawnio.bin")),
     file: PAWNIO_SETUP_FILE,
-    arguments: &["-install", "-silent"],
+    arguments: breakerbox_install::PAWNIO_ARGUMENTS,
     license: include_str!("../../../third_party/pawnio/LICENSE.txt"),
     license_file: PAWNIO_LICENSE_FILE,
     there: pawnio_is_there,
@@ -56,7 +56,7 @@ const PAWNIO: Driver = Driver {
 const USBIP: Driver = Driver {
     installer: include_bytes!(concat!(env!("OUT_DIR"), "/usbip.bin")),
     file: USBIP_SETUP_FILE,
-    arguments: &["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/TYPE=compact", "/TASKS=vcredist"],
+    arguments: breakerbox_install::USBIP_ARGUMENTS,
     license: include_str!("../../../third_party/usbip/LICENSE.txt"),
     license_file: USBIP_LICENSE_FILE,
     there: usbip_is_there,
@@ -117,6 +117,13 @@ fn install_now(dir: &Path, desktop: bool, drivers: Drivers) -> Result<(), String
         replace_old_install(&places).map_err(|err| format!("Breakerbox Hub is installed, but the older Breakerbox couldn't be removed: {err} You can remove it from Windows' list of installed apps."))?;
     }
     let wanted = [(drivers.pawnio, &PAWNIO), (drivers.usbip, &USBIP)];
+    // Each driver's own installer stays beside Breakerbox, so that it can
+    // be added later from inside the program (the sound driver is offered
+    // on the Sound page, when the microphone is first wanted) and taken
+    // off again from About.
+    for (_, driver) in wanted {
+        keep(driver, dir);
+    }
     let trouble: Vec<&str> = wanted.into_iter().filter(|(wanted, driver)| *wanted && add(driver, dir).is_err()).map(|(_, driver)| driver.trouble).collect();
     if trouble.is_empty() { Ok(()) } else { Err(format!("Breakerbox Hub is installed, but {}", trouble.join(" Also, "))) }
 }
@@ -129,6 +136,17 @@ fn can_add(driver: &Driver) -> bool {
 /// Runs a driver's own installer, quietly, and leaves its license beside
 /// Breakerbox. A test never runs it: it leaves a note of having been
 /// asked instead.
+/// Leaves a driver's installer and license in Breakerbox's folder. Never the installer in a test.
+fn keep(driver: &Driver, dir: &Path) {
+    if driver.installer.is_empty() {
+        return;
+    }
+    let _ = std::fs::write(dir.join(driver.license_file), driver.license);
+    if std::env::var_os("BREAKERBOX_SETUP_TEST_ROOT").is_none_or(|root| root.is_empty()) {
+        let _ = std::fs::write(dir.join(driver.file), driver.installer);
+    }
+}
+
 fn add(driver: &Driver, dir: &Path) -> Result<(), ()> {
     if driver.installer.is_empty() {
         return Ok(());
@@ -149,7 +167,6 @@ fn add(driver: &Driver, dir: &Path) -> Result<(), ()> {
     } else {
         run_elevated(&installer, &driver.arguments.join(" "))
     };
-    let _ = std::fs::remove_file(&installer);
     match ran {
         // 3010: done, and Windows wants a restart for it.
         Ok(0 | 3010) => Ok(()),
@@ -258,7 +275,11 @@ fn show_window() {
     if shots.as_ref().is_some_and(|shots| shots.stage == "update") {
         installed = Some((folder.clone(), "0.1.0".to_string()));
     }
-    let mut setup = window::SetupWindow::new(VERSION, folder, installed).offering(can_add(&PAWNIO), can_add(&USBIP));
+    let mut setup = window::SetupWindow::new(VERSION, folder, installed)
+        // The sound driver isn't offered here any more: the Sound page offers
+        // it when the microphone is first wanted, from the installer left
+        // beside Breakerbox.
+        .offering(can_add(&PAWNIO), false);
     // For a picture, both are offered whatever is on this PC.
     if shots.as_ref().is_some_and(|shots| shots.stage.starts_with("drivers")) {
         setup = setup.offering(true, true);

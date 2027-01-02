@@ -174,6 +174,12 @@ pub fn using_a_camera() -> Option<Vec<String>> {
     Some(found)
 }
 
+/// The names of the keys inside one of this user's.
+#[cfg(windows)]
+pub fn keys_in(path: &str) -> Vec<String> {
+    real::keys_under(path).unwrap_or_default()
+}
+
 #[cfg(windows)]
 mod real {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;

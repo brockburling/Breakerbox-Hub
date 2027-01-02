@@ -31,6 +31,10 @@ impl Wire for Cable {
         self.0.get_feature(number, size).map_err(said)
     }
 
+    fn get_input(&mut self, number: u8, size: usize) -> Result<Vec<u8>, String> {
+        self.0.get_input(number, size).map_err(said)
+    }
+
     fn flush(&mut self) {
         self.0.flush();
     }
@@ -44,6 +48,7 @@ enum Family {
     Maker(usize, usize),
     Nzxt,
     Hub,
+    Fifine,
     Gigabyte,
     /// A Sony controller's light bar, and how long the controller's reports are.
     Bar(usize),
@@ -64,6 +69,8 @@ pub struct Found {
     family: Family,
     /// The second way in, for a device that needs two.
     second: Option<String>,
+    /// Windows' way to a device that is spoken to directly first: what is left if that fails.
+    windows: Option<(String, lamps::Reports)>,
 }
 
 /// Looks through Windows' list. Nothing is sent to any device. `skip`
@@ -81,20 +88,34 @@ pub fn look_all(skip: impl Fn(u16, u16) -> bool) -> (Vec<Found>, Vec<(u16, u16, 
     let names: Vec<(u16, u16, String)> = all.iter().map(|listed| (listed.vid, listed.pid, listed.name.clone())).collect();
     let seconds: Vec<(u16, u16, String)> =
         all.iter().filter(|listed| makers::second(listed.vid, listed.pid, listed.usage_page, part_of(&listed.path), listed.feature)).map(|listed| (listed.vid, listed.pid, listed.path.clone())).collect();
+    // A Logitech device's part with short reports, where refusals come back.
+    let shorts: Vec<(u16, u16, String)> = all.iter().filter(|listed| listed.vid == logitech::VENDOR && listed.usage_page >= 0xFF00 && (listed.input, listed.output) == (7, 7)).map(|listed| (listed.vid, listed.pid, listed.path.clone())).collect();
     for listed in all {
         let Some(family) = family_of(&listed).filter(|_| !skip(listed.vid, listed.pid)) else { continue };
         let rank = |family: Family| match family {
-            Family::Razer | Family::Maker(..) | Family::Nzxt | Family::Hub | Family::Gigabyte | Family::Bar(_) => 0,
+            Family::Razer | Family::Maker(..) | Family::Nzxt | Family::Hub | Family::Fifine | Family::Gigabyte | Family::Bar(_) => 0,
             Family::Lamps(_) => 1,
             Family::Via => 2,
             Family::RongYuan(own_part) => 3 + u8::from(own_part),
-            Family::Logitech => 3,
+            // (What Logitech's own service puts up for Windows' lighting comes
+            // after the device itself: with Windows' lighting off it takes
+            // colors and shows none.)
+            Family::Logitech => 0,
         };
-        let second = seconds.iter().find(|has| (has.0, has.1) == (listed.vid, listed.pid)).map(|has| has.2.clone());
-        let one = Found { path: listed.path, vid: listed.vid, pid: listed.pid, name: own_name(&names, listed.vid, listed.pid, listed.name), maker: listed.maker, family, second };
+        let short = (family == Family::Logitech).then(|| shorts.iter().find(|has| (has.0, has.1) == (listed.vid, listed.pid)).map(|has| has.2.clone())).flatten();
+        let second = short.or_else(|| seconds.iter().find(|has| (has.0, has.1) == (listed.vid, listed.pid)).map(|has| has.2.clone()));
+        let one = Found { path: listed.path, vid: listed.vid, pid: listed.pid, name: own_name(&names, listed.vid, listed.pid, listed.name), maker: listed.maker, family, second, windows: None };
         match found.iter_mut().find(|has| (has.vid, has.pid) == (one.vid, one.pid)) {
-            Some(has) if rank(one.family) < rank(has.family) => *has = one,
-            Some(_) => {}
+            Some(has) => {
+                let windows = [&*has, &one].into_iter().find_map(|way| match way.family {
+                    Family::Lamps(reports) => Some((way.path.clone(), reports)),
+                    _ => None,
+                });
+                if rank(one.family) < rank(has.family) {
+                    *has = one;
+                }
+                has.windows = windows.or(has.windows.take()).filter(|_| has.family == Family::Logitech);
+            }
             None => found.push(one),
         }
     }
@@ -125,6 +146,9 @@ fn family_of(listed: &Listed) -> Option<Family> {
     }
     if hubs::known(listed.vid, listed.pid, (listed.usage_page, listed.usage), listed.output) {
         return Some(Family::Hub);
+    }
+    if crate::fifine::known(listed.vid, listed.pid, (listed.usage_page, listed.usage), listed.output) {
+        return Some(Family::Fifine);
     }
     if is_pad(listed) && pads::sony(listed.vid, listed.pid).is_some() {
         return Some(Family::Bar(listed.input));
@@ -276,9 +300,96 @@ pub fn razer_mouse_here() -> Option<(u16, String)> {
     breakerbox_hid::list().into_iter().find(|listed| listed.vid == razer::VENDOR && razer::mouse_known(listed.pid) && listed.feature == razer::REPORT).map(|listed| (listed.pid, listed.path))
 }
 
+/// The way to a Redragon M908's settings, where one is plugged in. Nothing is sent.
+pub fn redragon_here() -> Option<String> {
+    use crate::redragon::{M908, VENDOR};
+    breakerbox_hid::list().into_iter().find(|listed| (listed.vid, listed.pid) == (VENDOR, M908) && makers::known(listed.vid, listed.pid, listed.usage_page, part_of(&listed.path), (listed.output, listed.feature))).map(|listed| listed.path)
+}
+
 /// Opens it. Nothing is sent yet.
 pub fn open_razer_mouse(product: u16, path: &str) -> Option<razer::Mouse> {
     razer::Mouse::new(product, open_wire(path).ok()?)
+}
+
+/// Whether a Razer keypad whose keys Breakerbox can run is plugged in,
+/// and whether Razer's driver offers its door for the keypad (the
+/// driver comes with Razer Synapse). Nothing is opened.
+pub fn razer_keypad_here() -> Option<(u16, bool)> {
+    let product = breakerbox_hid::list().into_iter().find(|listed| listed.vid == razer::VENDOR && crate::razer_keys::known(listed.pid))?.pid;
+    Some((product, keypad_doors(product).len() == 1))
+}
+
+fn keypad_doors(product: u16) -> Vec<String> {
+    breakerbox_hid::doors(crate::razer_keys::DOOR, &format!("vid_{:04x}&pid_{product:04x}", razer::VENDOR))
+}
+
+struct DoorFilter(breakerbox_hid::Door);
+
+impl crate::razer_keys::Filter for DoorFilter {
+    fn ask(&self, code: u32, told: &[u8], answer: &mut [u8]) -> std::io::Result<usize> {
+        self.0.ask(code, told, answer)
+    }
+
+    fn next(&mut self, code: u32, size: usize, wait_ms: u32) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.next(code, size, wait_ms)
+    }
+}
+
+/// A Razer keypad with its keys taken: each press and release is told
+/// to whoever holds this, and reaches nothing else. Dropping it hands
+/// the keys back and puts the keypad in its own mode again.
+pub struct RazerKeypad {
+    // In this order: the keys are handed back before the keypad's mode is.
+    taken: Option<crate::razer_keys::Taken<DoorFilter>>,
+    wire: Box<dyn Wire>,
+    product: u16,
+}
+
+impl RazerKeypad {
+    /// Takes the keys. Razer Synapse and its services must be closed: the driver's door opens for one program only.
+    pub fn take() -> Result<RazerKeypad, String> {
+        let listed = breakerbox_hid::list().into_iter().find(|listed| listed.vid == razer::VENDOR && crate::razer_keys::known(listed.pid) && listed.feature == razer::REPORT).ok_or("The keypad isn't plugged in.")?;
+        let doors = keypad_doors(listed.pid);
+        let [door] = doors.as_slice() else {
+            return Err(if doors.is_empty() { "Razer's driver isn't there for this keypad. It comes with Razer Synapse.".to_string() } else { "More than one of these keypads is plugged in.".to_string() });
+        };
+        let door = breakerbox_hid::Door::open(door).map_err(|error| format!("Razer's driver is in use by another program. Close Razer Synapse and stop its services first. ({error})"))?;
+        let mut wire = open_wire(&listed.path)?;
+        // A keypad that is busy (its lights are being sent, or Synapse has just let go of it) is asked a few times.
+        if !(0..5).any(|again| {
+            if again > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            razer::keys_mode(&mut *wire, listed.pid, true)
+        }) {
+            razer::keys_mode(&mut *wire, listed.pid, false);
+            return Err("The keypad didn't answer.".into());
+        }
+        match crate::razer_keys::Taken::take(DoorFilter(door)) {
+            Ok(taken) => Ok(RazerKeypad { taken: Some(taken), wire, product: listed.pid }),
+            Err(why) => {
+                razer::keys_mode(&mut *wire, listed.pid, false);
+                Err(why)
+            }
+        }
+    }
+
+    /// Lines another program had left in the driver, cleared when the keys were taken: for the log.
+    pub fn left_by_others(&self) -> Option<(usize, Vec<u8>)> {
+        self.taken.as_ref().and_then(|taken| taken.left_by_others.clone())
+    }
+
+    /// The next key pressed or let go, if one was within `wait_ms`.
+    pub fn next(&mut self, wait_ms: u32) -> Result<Option<(u8, bool)>, String> {
+        self.taken.as_mut().map_or(Ok(None), |taken| taken.next(wait_ms))
+    }
+}
+
+impl Drop for RazerKeypad {
+    fn drop(&mut self) {
+        drop(self.taken.take());
+        razer::keys_mode(&mut *self.wire, self.product, false);
+    }
 }
 
 fn fan_box_listed() -> Option<Listed> {
@@ -312,12 +423,17 @@ pub fn open(found: &Found) -> Result<Box<dyn Lit>, String> {
         },
         Family::Bar(input) => Box::new(pads::Bar::new(found.vid, found.pid, input, wire)?),
         Family::Hub => hubs::open(found.vid, found.pid, wire)?,
+        Family::Fifine => Box::new(crate::fifine::Ring::new(wire)),
         Family::Gigabyte => Box::new(gigabyte::Board::new(found.pid, wire)?),
         Family::Nzxt => Box::new(nzxt::Lights::new(found.pid, wire)?),
         Family::Lamps(reports) => Box::new(lamps::Lamps::new(name, reports, wire)?),
         Family::Via => Box::new(via::Via::new(name, wire)?),
         Family::RongYuan(_) => Box::new(rongyuan::Board::new(name, &found.maker, wire)?),
-        Family::Logitech => Box::new(logitech::Logitech::new(name, found.pid, wire)?),
+        Family::Logitech => match (logitech::Logitech::with(name.clone(), found.pid, wire, found.second.as_deref().and_then(|path| open_wire(path).ok())), &found.windows) {
+            (Ok(lit), _) => Box::new(lit),
+            (Err(_), Some((path, reports))) => Box::new(lamps::Lamps::new(name, *reports, open_wire(path)?)?),
+            (Err(why), None) => return Err(why),
+        },
     })
 }
 

@@ -14,7 +14,7 @@ use std::sync::Mutex;
 /// to this moment, or it could not undo them. Left out too are pictures
 /// and the window's place.
 const FILES: &[&str] = &[
-    "look.json", "cooling.json", "case.json", "scenes.json", "effects.json", "card-fans.json", "mouse.json", "micout.json", "camera-effects.json", "camera-settings.json", "phones.json", "headsets.json", "controllers.json", "other-lights.json", "profiles.json", "notices.json", "network-lights.json",
+    "look.json", "cooling.json", "case.json", "scenes.json", "effects.json", "card-fans.json", "mouse.json", "micout.json", "camera-effects.json", "camera-settings.json", "phones.json", "headsets.json", "controllers.json", "other-lights.json", "profiles.json", "notices.json", "network-lights.json", "keypad.json",
     CHOICE,
 ];
 /// Folders whose files are backed up: saved looks, and VST3 plugins' settings.

@@ -91,7 +91,7 @@ pub struct Profiles {
 
 /// The parts of the sound's settings a profile never touches: the lists
 /// themselves, and what decides which devices Windows has.
-const SOUND_STAYS: [&str; 12] = ["clips", "clip_categories", "eq_saved", "mixes", "mic_name", "on", "own_devices", "guard", "stream", "second_mix", "voice_in_mixes", "clips_in_mixes"];
+const SOUND_STAYS: [&str; 13] = ["channels_on", "clips", "clip_categories", "eq_saved", "mixes", "mic_name", "on", "own_devices", "guard", "stream", "second_mix", "voice_in_mixes", "clips_in_mixes"];
 /// The same for one channel.
 const CHANNEL_STAYS: [&str; 5] = ["name", "color", "icon", "in_mixes", "programs"];
 

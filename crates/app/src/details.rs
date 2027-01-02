@@ -93,6 +93,13 @@ pub fn all_but_the_log() -> String {
     lines.extend(crate::desk::look().into_iter().map(|gear| format!("  {} ({}){}", gear.name, gear.key, gear.says.map(|says| format!(": {says}")).unwrap_or_default())));
     lines.extend(crate::desk::unlit().into_iter().map(|(key, why)| format!("  not lit: {key}: {why}")));
     lines.extend(breakerbox_gear::razer::learned().into_iter().map(|line| format!("  {line}")));
+    // What Breakerbox itself has used since it started, and which of its threads did the work.
+    #[cfg(windows)]
+    if let Some((megabytes, seconds)) = crate::platform::own_use() {
+        let most: Vec<String> = crate::platform::own_threads().into_iter().filter(|(_, seconds)| *seconds > 0).take(8).map(|(name, seconds)| format!("{name} {seconds} s")).collect();
+        lines.push(String::new());
+        lines.push(format!("Breakerbox itself: memory {megabytes} MB, processor time {seconds} s since it started{}", if most.is_empty() { String::new() } else { format!(" ({})", most.join(", ")) }));
+    }
     lines.push(String::new());
     lines.push("Devices:".into());
     lines.extend(devices(breakerbox_hid::list().into_iter().map(|one| Way { ids: (one.vid, one.pid), name: one.name, maker: one.maker, usage: (one.usage_page, one.usage), sizes: (one.input, one.output, one.feature) }).collect()));

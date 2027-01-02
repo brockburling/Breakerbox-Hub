@@ -480,7 +480,11 @@ pub const USBIP_SITE: &str = "https://github.com/vadimgrn/usbip-win2/releases";
 /// What the user chose (micout.json).
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Set {
+    /// Breakerbox's microphone.
     pub on: bool,
+    /// The channels, with a switch of their own. (A file from before 1.10 had one switch for both: see `load`.)
+    #[serde(default)]
+    pub channels_on: bool,
     /// The microphone, by Windows' own name for it. `None` is the one
     /// Windows uses itself (never the cable's own end).
     #[serde(default)]
@@ -502,8 +506,8 @@ pub struct Set {
     /// The soundboard's categories, made and named by the user, in their order.
     #[serde(default)]
     pub clip_categories: Vec<String>,
-    /// Breakerbox's own sound devices in place of VB-CABLE: Mic out as
-    /// a microphone of its own, and the channels.
+    /// Whether any of Breakerbox's own sound devices are wanted: the
+    /// microphone, the channels or both. Follows from their two switches.
     #[serde(default)]
     pub own_devices: bool,
     #[serde(default)]
@@ -558,7 +562,7 @@ pub struct Set {
 
 impl Default for Set {
     fn default() -> Self {
-        Set { on: false, mic: None, level: 100, muted: false, hear_self: false, effects: starting_effects(), effects_on: true, listen_alone: false, mic_name: mic_named(), guard: true, clip_categories: Vec::new(), clips: Vec::new(), own_devices: false, channels: Vec::new(), listen_on: None, listen_second: None, second_when_off: true, stream: false, eq_saved: Vec::new(), second_mix: false, mixes: Vec::new(), voice_in_mixes: Vec::new(), clips_in_mixes: Vec::new() }
+        Set { on: false, channels_on: false, mic: None, level: 100, muted: false, hear_self: false, effects: starting_effects(), effects_on: true, listen_alone: false, mic_name: mic_named(), guard: true, clip_categories: Vec::new(), clips: Vec::new(), own_devices: false, channels: Vec::new(), listen_on: None, listen_second: None, second_when_off: true, stream: false, eq_saved: Vec::new(), second_mix: false, mixes: Vec::new(), voice_in_mixes: Vec::new(), clips_in_mixes: Vec::new() }
     }
 }
 
@@ -714,17 +718,45 @@ impl Set {
     }
 
     pub fn load(dir: &Path) -> Set {
-        let Ok(text) = std::fs::read_to_string(dir.join("micout.json")) else { return Set::default() };
-        let Ok(mut set) = serde_json::from_str::<Set>(&text) else { return Set::default() };
+        let file = dir.join("micout.json");
+        // In another program's hands for a moment (a virus scanner, say): asked again, since without it everything would be off.
+        let mut read = std::fs::read_to_string(&file);
+        for _ in 0..10 {
+            if read.is_ok() || !file.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            read = std::fs::read_to_string(&file);
+        }
+        let text = match read {
+            Ok(text) => text,
+            Err(why) => {
+                if file.exists() {
+                    crate::log::say("sound", &format!("the sound settings couldn't be read, so everything starts off: {why}"));
+                }
+                return Set::default();
+            }
+        };
+        let mut set = match serde_json::from_str::<Set>(&text) {
+            Ok(set) => set,
+            Err(why) => {
+                // Kept beside it: the next change would write over it.
+                let _ = std::fs::copy(&file, dir.join("micout.json.unread"));
+                crate::log::say("sound", &format!("the sound settings weren't understood, so everything starts off: {why}"));
+                return Set::default();
+            }
+        };
         // A file from before the chain: its three effects are carried over.
         if let Ok(before) = serde_json::from_str::<Before>(&text)
             && before.effects.is_none()
         {
             set.effects = before.as_chain();
         }
-        // The microphone and the channels are one thing with one switch
-        // (a file from when VB-CABLE was another way out may say otherwise).
-        set.own_devices = set.on;
+        // A file from when the microphone and the channels had one switch.
+        if !text.contains("\"channels_on\"") {
+            set.channels_on = set.on;
+        }
+        set.own_devices = set.on || set.channels_on;
         set.shares_carried();
         set.carried()
     }
@@ -918,7 +950,7 @@ impl Default for Sample {
         }
         let mixes = vec![Mix { id: 1, name: "Recording".into(), outputs: vec!["fostex".into()], level: 100 }];
         let voice_in_mixes = vec![InMix { mix: 1, level: 100, muted: false }];
-        let set = Set { on: true, own_devices: true, stream: true, second_mix: false, mixes, voice_in_mixes, channels, effects, clips: vec![ClipSet { name: "Airhorn".into(), path: "airhorn.wav".into(), level: 80, press: Press::default(), ..ClipSet::plain() }], ..Set::default() };
+        let set = Set { on: true, channels_on: true, own_devices: true, stream: true, second_mix: false, mixes, voice_in_mixes, channels, effects, clips: vec![ClipSet { name: "Airhorn".into(), path: "airhorn.wav".into(), level: 80, press: Press::default(), ..ClipSet::plain() }], ..Set::default() };
         Sample(std::cell::RefCell::new((now, set)), None)
     }
 }
@@ -949,8 +981,8 @@ impl MicOut for Sample {
     }
     fn change(&self, set: Set) {
         let mut both = self.0.borrow_mut();
-        both.0.running = set.on;
-        both.0.own_running = set.on;
+        both.0.running = set.on || set.channels_on;
+        both.0.own_running = set.channels_on;
         both.0.channel_loud.resize(set.channels.len(), 0.0);
         // An app put on another channel plays there from then on.
         if self.1.is_some() {
@@ -1146,9 +1178,18 @@ mod real {
             self.set.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
         }
         fn change(&self, mut set: Set) {
-            // The microphone and the channels are one thing with one switch.
-            set.own_devices = set.on;
-            *self.set.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = set.clone();
+            set.own_devices = set.on || set.channels_on;
+            let was = std::mem::replace(&mut *self.set.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), set.clone());
+            // Written down, so that one nobody remembers switching can be traced.
+            if was.on != set.on {
+                crate::log::say("sound", &format!("the microphone was switched {} {}", if set.on { "on" } else { "off" }, asked_by()));
+            }
+            if was.channels_on != set.channels_on {
+                crate::log::say("sound", &format!("the channels were switched {} {}", if set.channels_on { "on" } else { "off" }, asked_by()));
+            }
+            if was.muted != set.muted {
+                crate::log::say("sound", &format!("the microphone was {} {}", if set.muted { "muted" } else { "unmuted" }, asked_by()));
+            }
             crate::plugins::keep(&set);
             self.keys.want(shortcuts_of(&set));
             let _ = self.asks.send(Ask::Change(set));
@@ -1177,9 +1218,17 @@ mod real {
         }
     }
 
+    /// Where a change came from: the window is the program's first thread, anything else says its name.
+    fn asked_by() -> String {
+        match std::thread::current().name() {
+            None | Some("main") => "in the window".to_string(),
+            Some(name) => format!("by {name}"),
+        }
+    }
+
     /// The shortcuts a set asks for: none while Mic out is off, when no sound could play.
     fn shortcuts_of(set: &Set) -> Vec<(usize, crate::hotkeys::Shortcut)> {
-        set.clips.iter().enumerate().filter(|_| set.on).filter_map(|(place, clip)| Some((place, clip.shortcut?))).collect()
+        set.clips.iter().enumerate().filter(|_| set.on || set.channels_on).filter_map(|(place, clip)| Some((place, clip.shortcut?))).collect()
     }
 
     /// A sound from the soundboard about to play, as it is set there.
@@ -1196,6 +1245,8 @@ mod real {
         ears: Option<Render>,
         /// Which microphone, so a change of choice is noticed.
         mic_id: Option<String>,
+        /// Why the microphone isn't there, where it failed.
+        mic_problem: Option<String>,
         /// Which output is listened on.
         ears_id: Option<String>,
         /// Held for Breakerbox alone; or why it couldn't be.
@@ -1235,6 +1286,12 @@ mod real {
     /// back when it holds too much (frames times two).
     const RING_STARTS: usize = 960 * 2;
     const RING_STARTS_MOST: usize = 3840 * 2;
+    /// What it is kept at while the processor is full, before anything
+    /// has gone wrong: six hundredths of a second. Measured with a thread
+    /// for each of the processor's and no rest, as a build is: what came
+    /// by way of usbip-win2 was up to 41 thousandths late (its thread in
+    /// Windows' core has no priority, and Windows lets nobody give it one).
+    const RING_BRACED: usize = 2880 * 2;
     const RING_OVER: usize = 2880 * 2;
     /// Sound that goes on within this was held up, not stopped.
     const HELD_UP: Duration = Duration::from_millis(300);
@@ -1264,6 +1321,8 @@ mod real {
         }
     }
 
+    /// Times a channel's sound (or the microphone's) came too late and went on after.
+    static HOLD_UPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     /// Times Mic out's sound ran out while a program was taking it.
     static BREAKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -1286,10 +1345,15 @@ mod real {
     /// Adds to a ring, dropping the oldest sound when it runs over.
     fn ring_push(ring: &Ring, sound: impl Iterator<Item = i16>) {
         let mut ring = held(ring);
+        let braced = breakerbox_audio::stream::braced();
+        if braced && ring.starts < RING_BRACED {
+            (ring.starts, ring.calm) = (RING_BRACED, 0);
+        }
         let before = ring.sound.len();
         ring.sound.extend(sound);
         if ring.sound.len() > before && ring.dry.take().is_some_and(|at| at.elapsed() < HELD_UP) {
             (ring.starts, ring.calm) = ((ring.starts * 2).min(RING_STARTS_MOST), 0);
+            HOLD_UPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         if ring.sound.len() > ring.starts + RING_OVER {
             let over = ring.sound.len() - ring.starts;
@@ -1320,6 +1384,23 @@ mod real {
             }
         }
         // Just enough for this stretch and almost nothing after it: one frame is made to last twice as long.
+        // Filling up for a full processor: this stretch is drawn out by
+        // less than a hundredth, which can't be heard, until there is enough.
+        let more = into.len() / 2 / 128;
+        if *flowing && more > 0 && breakerbox_audio::stream::braced() && ring.sound.len() < ring.starts && ring.sound.len() >= into.len() {
+            let (frames, short) = (into.len() / 2, into.len() / 2 - more);
+            for frame in 0..frames {
+                let at = frame as f32 * (short - 1) as f32 / (frames - 1) as f32;
+                let (first, part) = (at as usize, at.fract());
+                let second = (first + 1).min(short - 1);
+                for side in 0..2 {
+                    let (one, other) = (f32::from(ring.sound[first * 2 + side]), f32::from(ring.sound[second * 2 + side]));
+                    into[frame * 2 + side] = (one + (other - one) * part) as i16;
+                }
+            }
+            ring.sound.drain(..short * 2);
+            return;
+        }
         let stretched = *flowing && into.len() >= 4 && ring.sound.len() >= into.len() - 2 && ring.sound.len() < into.len() + RING_NEARLY_DRY;
         let taken = if stretched { into.len() - 2 } else { into.len() };
         for value in into[..taken].iter_mut() {
@@ -1430,6 +1511,48 @@ mod real {
                 ring_push(&ring, [1i16; 960 * 2].into_iter());
             }
             assert!(flowing && held(&ring).starts == RING_STARTS, "{}", held(&ring).starts);
+        }
+    }
+
+    /// How busy the processor is, looked at twice a second: near full,
+    /// more sound is kept in hand before any has gone missing. Skips are
+    /// written down with how busy it was.
+    #[derive(Default)]
+    struct Load {
+        looked: Option<Instant>,
+        /// Windows' counts of idle and of all processor time.
+        was: (u64, u64),
+        busy: f32,
+        /// Full the last time at.
+        full: Option<Instant>,
+        skips: [u32; 3],
+        told: Option<Instant>,
+    }
+
+    impl Load {
+        fn look(&mut self, skips: [u32; 3]) {
+            if self.looked.is_some_and(|at| at.elapsed() < Duration::from_millis(500)) {
+                return;
+            }
+            self.looked = Some(Instant::now());
+            let now = crate::platform::processor_time();
+            let (idle, all) = (now.0.saturating_sub(self.was.0), now.1.saturating_sub(self.was.1));
+            if self.was.1 > 0 && all > 0 {
+                self.busy = 1.0 - idle as f32 / all as f32;
+            }
+            self.was = now;
+            // (A friend's PC skipped at 52 to 78 % as well, in the middle of games:
+            // the whole processor's share hides one busy part of it.)
+            if self.busy > 0.5 {
+                self.full = Some(Instant::now());
+            }
+            // Kept up for a while after: a game loading goes up and down.
+            breakerbox_audio::stream::brace(self.full.is_some_and(|at| at.elapsed() < Duration::from_secs(120)));
+            if skips != self.skips && self.told.is_none_or(|at| at.elapsed() > Duration::from_secs(30)) {
+                let new = |place: usize| skips[place].saturating_sub(self.skips[place]);
+                crate::log::say("sound", &format!("skipped: output {}, microphone {}, arriving late {} (processor {:.0} % busy)", new(0), new(1), new(2), self.busy * 100.0));
+                (self.skips, self.told) = (skips, Some(Instant::now()));
+            }
         }
     }
 
@@ -1681,6 +1804,20 @@ mod real {
     /// play into a channel and doesn't yet is pointed at it, and each
     /// that no longer should is given back to Windows' usual output.
     /// When it stops, Windows keeps each program's channel for next time.
+    /// The programs to offer for a channel, of the ones running: those
+    /// with a window of their own, and every one. Never Breakerbox.
+    fn offered(mut running: Vec<(u32, String)>) -> (Vec<String>, Vec<String>) {
+        running.retain(|(_, name)| !name.starts_with("Breakerbox"));
+        let named = |mut names: Vec<String>| {
+            names.sort_by_key(|name| name.to_lowercase());
+            names.dedup_by(|one, other| one.eq_ignore_ascii_case(other));
+            names
+        };
+        let windowed = crate::platform::programs_with_windows();
+        let open = running.iter().filter(|(number, _)| windowed.contains(number)).map(|(_, name)| name.clone()).collect();
+        (named(open), named(running.into_iter().map(|(_, name)| name).collect()))
+    }
+
     fn route(routes: &Routes) {
         use std::sync::atomic::Ordering;
         // Each program sent somewhere: its number, and the output's id.
@@ -1701,11 +1838,15 @@ mod real {
         let mut pictured: Vec<String> = Vec::new();
         'running: loop {
             let wanted = held(&routes.wanted).clone();
+            // Windows' sound devices, asked for once a round at most: on a PC
+            // with many of them (another mixer's virtual ones, say) the asking
+            // was most of what this thread did.
+            let mut listed: Option<Vec<Endpoint>> = None;
             let names = (held(&routes.mic_name).clone(), wanted.iter().map(|(name, _, _)| name.clone()).collect::<Vec<String>>());
             if named.as_ref() != Some(&names) && !names.0.is_empty() {
                 tries += 1;
                 // Given up on after a minute: a channel that never came up.
-                if name_devices(&endpoints().unwrap_or_default(), &names.0, &names.1) || tries > 120 {
+                if name_devices(listed.get_or_insert_with(|| endpoints().unwrap_or_default()), &names.0, &names.1) || tries > 120 {
                     (named, tries) = (Some(names), 0);
                 }
             }
@@ -1713,7 +1854,7 @@ mod real {
             let mut mic_to_come = false;
             if routes.guard.load(Ordering::Relaxed) {
                 guarding = true;
-                mic_to_come = !guard_mics(routes, &endpoints().unwrap_or_default());
+                mic_to_come = !guard_mics(routes, listed.get_or_insert_with(|| endpoints().unwrap_or_default()));
             } else if std::mem::take(&mut guarding) {
                 let_mics_go(routes);
             }
@@ -1728,16 +1869,7 @@ mod real {
                 }
             }
             let name_of: std::collections::HashMap<u32, String> = running.iter().cloned().collect();
-            // The ones with a window of their own: what is offered first.
-            let windowed = crate::platform::programs_with_windows();
-            let mut open: Vec<String> = running.iter().filter(|(number, name)| windowed.contains(number) && !name.starts_with("Breakerbox")).map(|(_, name)| name.clone()).collect();
-            open.sort_by_key(|name| name.to_lowercase());
-            open.dedup_by(|one, other| one.eq_ignore_ascii_case(other));
-            *held(&routes.open) = open;
-            let mut every: Vec<String> = running.into_iter().map(|(_, name)| name).filter(|name| !name.starts_with("Breakerbox")).collect();
-            every.sort_by_key(|name| name.to_lowercase());
-            every.dedup_by(|one, other| one.eq_ignore_ascii_case(other));
-            *held(&routes.running) = every;
+            (*held(&routes.open), *held(&routes.running)) = offered(running);
             // Breakerbox itself is never offered, whichever copy of it is running.
             let playing: Vec<(u32, String)> = playing.into_iter().filter(|(_, name)| !name.starts_with("Breakerbox")).collect();
             let mut names: Vec<String> = playing.iter().filter(|(number, _)| *number != me).map(|(_, name)| name.clone()).collect();
@@ -1745,7 +1877,7 @@ mod real {
             names.dedup_by(|one, other| one.eq_ignore_ascii_case(other));
             *held(&routes.playing) = names;
             // Each channel's own name in Windows, only looked up when there is something to send.
-            let outputs = if !wanted.is_empty() { endpoints().unwrap_or_default() } else { Vec::new() };
+            let outputs = if !wanted.is_empty() { listed.take().unwrap_or_else(|| endpoints().unwrap_or_default()) } else { Vec::new() };
             // While the window looks: each program's sound on each channel, to
             // be read ten times a second, and the icons of new ones.
             let watched = routes.watched.load(Ordering::Relaxed);
@@ -1909,10 +2041,15 @@ mod real {
                     ears = wanted.and_then(|id| endpoints().ok()?.into_iter().find(|endpoint| endpoint.id == id));
                 }
                 if let Some(endpoint) = &ears {
-                    if let Some(level) = held(&routes.ears_ask).take() {
+                    let asked = held(&routes.ears_ask).take();
+                    if let Some(level) = asked {
                         let _ = endpoint.set_level(level.clamp(0.0, 1.0));
                     }
-                    if let Ok(level) = endpoint.level() {
+                    // Read ten times a second while the window shows the slider, and three times a second otherwise:
+                    // Windows' volume keys are still followed, at a third of the asking.
+                    if (watched || asked.is_some() || tick % 3 == 0)
+                        && let Ok(level) = endpoint.level()
+                    {
                         *held(&routes.ears_level) = (level.now, level.muted);
                         let through = if level.muted { 0.0 } else { 10f32.powf(level.now_db.min(0.0) / 20.0) };
                         routes.ears_gain.store((through * 1000.0) as u32 + 1, Ordering::Relaxed);
@@ -1958,7 +2095,11 @@ mod real {
     /// Breakerbox's own devices: the server they live in, Mic out, and the channels.
     struct Own {
         server: Server,
-        mic: Attached,
+        /// Breakerbox's microphone, while it is switched on.
+        mic: Option<Attached>,
+        /// Since when the microphone, and the channels, have been on their way out.
+        mic_going: Option<Instant>,
+        channels_going: Option<Instant>,
         /// The Stream mix, while it is wanted.
         stream: Option<Attached>,
         channels: Vec<Attached>,
@@ -1981,15 +2122,52 @@ mod real {
     impl Own {
         fn start(dir: &Path, guard: bool, raw_mic: Option<String>, new_games: Arc<Mutex<Vec<String>>>) -> Result<Own, String> {
             let server = Server::listen_with(breakerbox_usbsound::wire::PORT, breakerbox_audio::sound_thread).map_err(|_| "Breakerbox's own devices couldn't start: another program has their port (3240).".to_string())?;
-            let ring: Ring = Arc::default();
-            let place = server.add_microphone("Mic out", "BREAKERBOX-0002", mic_feed(ring.clone()));
             let usual = [breakerbox_audio::usual(Flow::Plays).unwrap_or_default(), breakerbox_audio::usual(Flow::Records).unwrap_or_default()];
             let routes = Arc::new(Routes { new_games, guard: guard.into(), raw_mic: Mutex::new(raw_mic), real_mics: Mutex::new(usual[1].clone()), dir: dir.to_path_buf(), ..Routes::default() });
-            let mut own = Own { stream: None, mic: Attached { serial: String::new(), place: place.clone(), port: None, ring, flowing: false, effects: Default::default() }, server, channels: Vec::new(), usual, watch_until: None, plays_into: None, plays_into_id: None, look_at: None, routes, router: None };
+            let mut own = Own { stream: None, mic: None, mic_going: None, channels_going: None, server, channels: Vec::new(), usual, watch_until: None, plays_into: None, plays_into_id: None, look_at: None, routes, router: None };
             let routes = own.routes.clone();
             own.router = std::thread::Builder::new().name("mic out: programs".into()).spawn(move || route(&routes)).ok();
-            own.mic.port = own.attach(&place)?;
             Ok(own)
+        }
+
+        /// Breakerbox's microphone, added or taken away, with the channels left alone.
+        fn settle_mic(&mut self, wanted: bool) -> Result<(), String> {
+            match (wanted, self.mic.take()) {
+                (true, None) => {
+                    // What Windows records from now is what it goes back to afterwards.
+                    if self.watch_until.is_none_or(|until| Instant::now() > until)
+                        && let Ok(now) = breakerbox_audio::usual(Flow::Records)
+                    {
+                        self.usual[1] = now.clone();
+                        *held(&self.routes.real_mics) = now;
+                    }
+                    let ring: Ring = Arc::default();
+                    let place = self.server.add_microphone("Mic out", "BREAKERBOX-0002", mic_feed(ring.clone()));
+                    match self.attach(&place) {
+                        Ok(port) => self.mic = Some(Attached { serial: String::new(), place, port, ring, flowing: false, effects: Default::default() }),
+                        Err(why) => {
+                            self.server.remove(&place);
+                            return Err(why);
+                        }
+                    }
+                }
+                (false, Some(there)) => {
+                    Own::detach(&there);
+                    self.server.remove(&there.place);
+                }
+                (_, has) => self.mic = has,
+            }
+            Ok(())
+        }
+
+        /// Whether what was switched off has had its moment: programs are
+        /// moved off a device by the other thread before the device goes.
+        fn has_gone(since: &mut Option<Instant>, off: bool) -> bool {
+            if !off {
+                *since = None;
+                return false;
+            }
+            since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3)
         }
 
         /// Has usbip-win2 attach the device at `place`. `Ok(None)` when
@@ -2010,10 +2188,26 @@ mod real {
         }
 
         fn detach(device: &Attached) {
-            match &device.port {
-                Some(port) => usbip(&["detach", "-p", port]),
-                None => usbip(&["detach", "--all"]),
-            };
+            // (Without a number, taking it off the server's list unplugs it.
+            // "Detach all" here would take every other device along.)
+            if let Some(port) = &device.port {
+                usbip(&["detach", "-p", port]);
+            }
+        }
+
+        /// The places of the devices Windows should have and doesn't.
+        fn lost(&self) -> Vec<String> {
+            self.channels.iter().chain(&self.stream).chain(&self.mic).filter(|device| !self.server.seen_of(&device.place).is_some_and(|seen| seen.attached)).map(|device| device.place.clone()).collect()
+        }
+
+        fn attach_lost(&mut self, places: &[String]) -> Result<(), String> {
+            for place in places {
+                let port = self.attach(place)?;
+                if let Some(device) = self.channels.iter_mut().chain(&mut self.stream).chain(&mut self.mic).find(|device| device.place == *place) {
+                    device.port = port;
+                }
+            }
+            Ok(())
         }
 
         /// Adds the Stream mix, or takes it away.
@@ -2156,10 +2350,20 @@ mod real {
             }
             // A moment for those programs to move over before their device goes.
             std::thread::sleep(Duration::from_millis(400));
-            for device in self.channels.iter().chain(&self.stream).chain(std::iter::once(&self.mic)) {
-                Own::detach(device);
+            let every = || self.channels.iter().chain(&self.stream).chain(&self.mic);
+            if every().any(|device| device.port.is_none()) {
+                usbip(&["detach", "--all"]);
+            } else {
+                every().for_each(Own::detach);
             }
         }
+    }
+
+    /// How long a microphone that failed is left alone before the next
+    /// try: a blink at first, half a minute at most (looking for it can
+    /// be heard as a tiny gap in what plays).
+    fn mic_wait(tries: u32) -> Duration {
+        Duration::from_millis((300u64 << tries.min(7)).min(30_000))
     }
 
     fn open_all(set: &Set, found: &[Endpoint], last_ears: Option<&String>, last_mic: Option<&String>) -> Result<Open, String> {
@@ -2167,14 +2371,25 @@ mod real {
         // up after this are named by the thread that sends programs.
         let names: Vec<String> = set.channels.iter().map(|channel| channel.name.clone()).collect();
         name_devices(found, set.mic_shown().trim_end_matches(" (Breakerbox)"), &names);
+        // (A microphone that can't be used takes nothing else with it: the
+        // channels play on, and it is tried again.)
+        let (mic, mic_id, mic_problem) = match if set.on { open_mic(set, found, last_mic) } else { Ok((None, None)) } {
+            Ok((mic, mic_id)) => (mic, mic_id, None),
+            Err(why) => (None, None, Some(why)),
+        };
+        let (ears, ears_id, ears_alone, ears_note) = open_ears(set, found, last_ears, first_is_off(set, first_in(set, found)));
+        Ok(Open { mic, ears, mic_id, mic_problem, ears_id, ears_alone, ears_note })
+    }
+
+    /// Opens the microphone the voice comes from, where there is one.
+    fn open_mic(set: &Set, found: &[Endpoint], last_mic: Option<&String>) -> Result<(Option<Capture>, Option<String>), String> {
         // The chosen microphone, or Windows' own, or any: never the cable's own end.
         let mics = || found.iter().filter(|endpoint| endpoint.flow == Flow::Records && !is_cable(endpoint));
         // (While Windows' own is Breakerbox's, it is the one from before.)
         let mic = set.mic.as_ref().and_then(|id| mics().find(|endpoint| endpoint.id == *id)).or_else(|| last_mic.filter(|_| set.guard && set.mic.is_none()).and_then(|id| mics().find(|endpoint| endpoint.id == *id))).or_else(|| mics().find(|endpoint| endpoint.default)).or_else(|| mics().next());
         let mic_id = mic.map(|endpoint| endpoint.id.clone());
         let mic = mic.map(Capture::open).transpose().map_err(|why| format!("The microphone couldn't be used: {why}"))?;
-        let (ears, ears_id, ears_alone, ears_note) = open_ears(set, found, last_ears, first_is_off(set, first_in(set, found)));
-        Ok(Open { mic, ears, mic_id, ears_id, ears_alone, ears_note })
+        Ok((mic, mic_id))
     }
 
     /// The real outputs: never the cable's own end or one of Breakerbox's channels.
@@ -2275,6 +2490,12 @@ mod real {
                 // Listens to the voice as it comes in, for the picture behind the effects' graphs.
                 let mut voice_bands = breakerbox_audio::effects::Bands::default();
                 let mut unsaved = None::<Instant>;
+                // Files are written by another thread: on a busy disk that takes longer than sound can wait.
+                let (saves, saved) = mpsc::channel::<Set>();
+                let folder = dir.clone();
+                let mut saver = std::thread::Builder::new().name("sound settings".into()).spawn(move || saved.into_iter().for_each(|set| set.save(&folder))).ok();
+                let mut saves = saver.is_some().then_some(saves);
+                let mut load = Load::default();
                 // Breakerbox's own devices, while they are wanted, and
                 // each channel's sound for the stretch being mixed.
                 let mut own: Option<Own> = None;
@@ -2285,6 +2506,10 @@ mod real {
                 let (mut ears_lookout, mut ears_checked, mut ears_again) = (Lookout::default(), Instant::now(), false);
                 // The devices there were when what is listened on was last opened.
                 let mut ears_there = None::<Vec<String>>;
+                // A microphone that failed: when it is tried again, how often it has been, and when it last gave sound.
+                let (mut mic_again, mut mic_tries, mut mic_flowed, mut mic_opened) = (None::<Instant>, 0u32, Instant::now(), Instant::now());
+                let mut devices_checked = Instant::now();
+                let mut apps_listed = None::<Instant>;
                 let mut last_look = Instant::now();
                 let mut for_stream = Vec::<f32>::new();
                 // The user's own mixes, summed for the stretch at hand.
@@ -2319,7 +2544,7 @@ mod real {
                             word => word,
                         }
                     } else {
-                        asked.recv_timeout(if watched { Duration::from_millis(250) } else { Duration::from_secs(60) })
+                        asked.recv_timeout(if watched || set.own_devices { Duration::from_millis(250) } else { Duration::from_secs(60) })
                     };
                     let ask = match next {
                         Ok(ask) => Some(ask),
@@ -2332,14 +2557,25 @@ mod real {
                         }
                     };
                     if unsaved.is_some_and(|at| at.elapsed() > Duration::from_millis(400)) {
-                        set.save(&dir);
+                        match &saves {
+                            Some(saves) => drop(saves.send(set.clone())),
+                            None => set.save(&dir),
+                        }
                         unsaved = None;
                     }
+                    load.look([state.ears_breaks, BREAKS.load(std::sync::atomic::Ordering::Relaxed), HOLD_UPS.load(std::sync::atomic::Ordering::Relaxed)]);
                     match ask {
                         Some(Ask::Change(wanted)) => {
                             // Another microphone, or off: the devices are let go.
-                            if !wanted.on || wanted.mic != set.mic || wanted.own_devices != set.own_devices || wanted.listen_on != set.listen_on || wanted.listen_alone != set.listen_alone || wanted.mic_name != set.mic_name {
+                            if !wanted.own_devices || wanted.own_devices != set.own_devices || wanted.listen_on != set.listen_on || wanted.listen_alone != set.listen_alone || wanted.mic_name != set.mic_name {
                                 open = None;
+                            }
+                            // The microphone switched, or another one picked: only it changes, and what plays goes on.
+                            if (wanted.on, &wanted.mic) != (set.on, &set.mic) {
+                                if let Some(devices) = open.as_mut() {
+                                    (devices.mic, devices.mic_id, clock) = (None, None, Instant::now());
+                                }
+                                (mic_again, mic_tries, state.problem) = (wanted.on.then(Instant::now), 0, None);
                             }
                             // Another second choice: what is listened on is looked into anew.
                             ears_again |= wanted.listen_second != set.listen_second || wanted.second_when_off != set.second_when_off;
@@ -2401,6 +2637,11 @@ mod real {
                             }
                         }
                         Some(Ask::Stop(done)) => {
+                            // Whatever is still being written is written first.
+                            drop(saves.take());
+                            if let Some(saver) = saver.take() {
+                                let _ = saver.join();
+                            }
                             if unsaved.is_some() {
                                 set.save(&dir);
                             }
@@ -2505,7 +2746,7 @@ mod real {
                                 state.usbip = std::path::Path::new(USBIP).is_file();
                                 state.outs = found.iter().filter(|endpoint| endpoint.flow == Flow::Plays && !is_cable(endpoint) && !is_channel(endpoint, &set.channels)).map(|endpoint| (endpoint.id.clone(), endpoint.name.clone())).collect();
                                 state.mics = found.iter().filter(|endpoint| endpoint.flow == Flow::Records && !is_cable(endpoint)).map(|endpoint| (endpoint.id.clone(), crate::guard::known_as(&endpoint.name, names.0.get(&endpoint.id)))).collect();
-                                if set.on && open.is_none() {
+                                if set.own_devices && open.is_none() {
                                     match open_all(&set, &found, last_ears.as_ref(), last_mic.as_ref()) {
                                         Ok(opened) => {
                                             let named = |id: &Option<String>| id.as_ref().and_then(|id| found.iter().find(|endpoint| endpoint.id == *id)).map_or("none", |endpoint| endpoint.name.as_str());
@@ -2513,7 +2754,10 @@ mod real {
                                             last_ears = opened.ears_id.clone().or(last_ears);
                                             last_mic = opened.mic_id.clone().or(last_mic);
                                             (state.ears_alone, state.ears_note) = (opened.ears_alone, opened.ears_note.clone());
-                                            (open, state.problem, clock) = (Some(opened), None, Instant::now());
+                                            mic_opened = Instant::now();
+                                            (mic_again, mic_flowed) = (opened.mic_problem.as_ref().map(|_| Instant::now() + mic_wait(mic_tries)), Instant::now());
+                                            state.problem = opened.mic_problem.clone();
+                                            (open, clock) = (Some(opened), Instant::now());
                                         }
                                         Err(why) => state.problem = Some(why),
                                     }
@@ -2524,19 +2768,37 @@ mod real {
                     }
                     // Breakerbox's own devices: there while Mic out is on
                         // and they are wanted, and their channels as chosen.
-                    let wants_own = set.on && set.own_devices && state.usbip && open.is_some();
+                    // Once there they stay for as long as they are switched on,
+                    // whatever happens to the real microphone or output: a
+                    // device that goes away under Discord or a game is one it
+                    // gives up for another, and doesn't come back to.
+                    let wants_own = set.own_devices && state.usbip && (open.is_some() || own.is_some());
                     // After a failure, tried again every few seconds, not at once.
                     let may_try = own_failed.is_none_or(|at: Instant| at.elapsed() > Duration::from_secs(5));
                     if !wants_own {
                         (own, own_failed) = (None, None);
                     } else if own.is_none() && may_try {
-                        match Own::start(&dir, set.guard, open.as_ref().and_then(|open| open.mic_id.clone()), new_games.clone()) {
+                        match Own::start(&dir, set.guard && set.on, open.as_ref().and_then(|open| open.mic_id.clone()), new_games.clone()) {
                             Ok(started) => (own, own_failed) = (Some(started), None),
                             Err(why) => (state.problem, own_failed) = (Some(why), Some(Instant::now())),
                         }
                     }
                     if let Some(devices) = own.as_mut() {
-                        let differs = devices.channels.len() != set.channels.len() || devices.channels.iter().zip(&set.channels).any(|(has, wanted)| has.serial != wanted.serial);
+                        // None while the channels are switched off: programs are let go of first, then the devices go.
+                        let channels: &[Channel] = if set.channels_on { &set.channels } else { &[] };
+                        let wait = !set.channels_on && !devices.channels.is_empty() && !Own::has_gone(&mut devices.channels_going, true);
+                        if set.channels_on {
+                            devices.channels_going = None;
+                        }
+                        // The same for the microphone: Windows is given its own back first.
+                        let mic_gone = Own::has_gone(&mut devices.mic_going, !set.on && devices.mic.is_some());
+                        if may_try && (set.on && devices.mic.is_none() || mic_gone) {
+                            match devices.settle_mic(set.on) {
+                                Ok(()) => own_failed = None,
+                                Err(why) => (state.problem, own_failed) = (Some(why), Some(Instant::now())),
+                            }
+                        }
+                        let differs = !wait && devices.channels.len() != channels.len() || devices.channels.iter().zip(channels).any(|(has, wanted)| has.serial != wanted.serial);
                         if devices.stream.is_some() != set.stream && may_try {
                             match devices.settle_stream(set.stream) {
                                 Ok(()) => own_failed = None,
@@ -2544,28 +2806,37 @@ mod real {
                             }
                         }
                         if differs && may_try {
-                            match devices.settle(&set.channels) {
+                            match devices.settle(channels) {
                                 Ok(()) => own_failed = None,
                                 Err(why) => (state.problem, own_failed) = (Some(why), Some(Instant::now())),
                             }
                         }
+                        // One Windows has lost (its driver let go of it) is given to Windows again.
+                        if devices_checked.elapsed() >= Duration::from_secs(10) {
+                            devices_checked = Instant::now();
+                            let lost = devices.lost();
+                            if !lost.is_empty() {
+                                let went = devices.attach_lost(&lost);
+                                crate::log::say("sound", &format!("Windows had lost {} of Breakerbox's sound devices: {}", lost.len(), went.as_ref().err().map_or("added again", |why| why.as_str())));
+                            }
+                        }
                         turn = turn.wrapping_add(1);
                         if turn.is_multiple_of(5) {
-                            devices.routes.guard.store(set.guard, std::sync::atomic::Ordering::Relaxed);
+                            devices.routes.guard.store(set.guard && set.on, std::sync::atomic::Ordering::Relaxed);
                             if let Some(mic) = open.as_ref().and_then(|open| open.mic_id.as_ref()) {
                                 leave(&devices.routes.raw_mic, Some(mic.clone()));
                             }
                             glimpse(&devices.routes.on_raw, &mut state.on_raw);
                             devices.routes.watched.store(watched, std::sync::atomic::Ordering::Relaxed);
                             glimpse(&devices.routes.heard, &mut state.heard);
-                            devices.keep_usual(&set.channels);
+                            devices.keep_usual(channels);
                             if turn.is_multiple_of(50)
                                 && let Ok(waiting) = new_games.try_lock()
                             {
                                 leave(&devices.routes.starts, waiting.iter().filter_map(|game| Some((game.clone(), super::starts_at(&set.channels, game)?))).collect());
                             }
                             leave(&devices.routes.mic_name, set.mic_shown().trim_end_matches(" (Breakerbox)").to_string());
-                            leave(&devices.routes.wanted, set.channels.iter().map(|channel| (channel.name.clone(), channel.programs.clone(), channel.the_rest)).collect());
+                            leave(&devices.routes.wanted, channels.iter().map(|channel| (channel.name.clone(), channel.programs.clone(), channel.the_rest)).collect());
                             glimpse(&devices.routes.playing, &mut state.programs);
                             glimpse(&devices.routes.running, &mut state.running_programs);
                             glimpse(&devices.routes.open, &mut state.open_programs);
@@ -2576,7 +2847,17 @@ mod real {
                             leave(&devices.routes.ears, open.as_ref().and_then(|open| open.ears_id.clone()));
                         }
                     }
-                    state.own_running = own.is_some();
+                    state.own_running = own.is_some() && set.channels_on;
+                    // With the microphone and channels off, nothing else keeps the
+                    // list of apps to add: it would stay as it was when they went off.
+                    if own.is_none() && open.is_none() && watched && apps_listed.is_none_or(|at: Instant| at.elapsed() > Duration::from_secs(3)) {
+                        apps_listed = Some(Instant::now());
+                        let mut playing: Vec<String> = breakerbox_audio::programs_playing().unwrap_or_default().into_iter().map(|(_, name)| name).filter(|name| !name.starts_with("Breakerbox")).collect();
+                        playing.sort_by_key(|name| name.to_lowercase());
+                        playing.dedup_by(|one, other| one.eq_ignore_ascii_case(other));
+                        state.programs = playing;
+                        (state.open_programs, state.running_programs) = offered(breakerbox_audio::programs_running().unwrap_or_default());
+                    }
                     if own.is_none() {
                         state.heard.clear();
                         state.on_raw.clear();
@@ -2585,8 +2866,35 @@ mod real {
                     state.channel_reduced.resize(set.channels.len(), Vec::new());
                     if let Some(devices) = open.as_mut() {
                         heard.clear();
+                        // Tried again on its own: what is listened on and the channels play on meanwhile.
+                        if set.on && devices.mic.is_none() && mic_again.is_some_and(|at| Instant::now() >= at) {
+                            match endpoints().and_then(|found| open_mic(&set, &found, last_mic.as_ref())) {
+                                Ok((mic, id)) => {
+                                    crate::log::say("sound", if mic.is_some() { "the microphone is back" } else { "no microphone is there" });
+                                    last_mic = id.clone().or(last_mic);
+                                    // (None there at all: looked for again all the same.)
+                                    mic_again = mic.is_none().then(|| Instant::now() + mic_wait(mic_tries));
+                                    (devices.mic, devices.mic_id, state.problem) = (mic, id, None);
+                                    (mic_flowed, mic_opened) = (Instant::now(), Instant::now());
+                                }
+                                Err(why) => {
+                                    (state.problem, mic_again) = (Some(why), Some(Instant::now() + mic_wait(mic_tries)));
+                                }
+                            }
+                            mic_tries += 1;
+                        }
                         let flowed = match devices.mic.as_mut() {
-                            Some(mic) => mic.read(&mut heard).map(|()| heard.len() / 2),
+                            Some(mic) => match mic.read(&mut heard) {
+                                // A microphone gives sound all the time, silence too: one that has stopped is gone.
+                                Ok(()) if heard.is_empty() && mic_flowed.elapsed() > Duration::from_secs(2) => Err("it stopped sending sound".to_string()),
+                                Ok(()) => {
+                                    if !heard.is_empty() {
+                                        mic_flowed = Instant::now();
+                                    }
+                                    Ok(heard.len() / 2)
+                                }
+                                Err(why) => Err(why),
+                            },
                             // No microphone: time itself says how much sound is due.
                             None => {
                                 let due = (clock.elapsed().as_secs_f64() * f64::from(RATE)) as usize;
@@ -2594,6 +2902,18 @@ mod real {
                                 Ok(due)
                             }
                         };
+                        // The microphone went away: only that is let go, and it is tried again in a moment.
+                        let flowed = flowed.or_else(|why| {
+                            crate::log::say("sound", &format!("the microphone was let go: {why}"));
+                            (devices.mic, devices.mic_id, clock) = (None, None, Instant::now());
+                            // One that had worked for a while starts over; one that keeps failing is left alone for longer.
+                            if mic_opened.elapsed() > Duration::from_secs(60) {
+                                mic_tries = 0;
+                            }
+                            mic_again = Some(Instant::now() + mic_wait(mic_tries));
+                            state.problem = Some(format!("Your microphone went away: {why}. Trying again."));
+                            Ok::<usize, String>(0)
+                        });
                         // (Nothing inside can fail any more; it stays in this shape for the next thing that can.)
                         #[allow(clippy::bind_instead_of_map)]
                         let done = flowed.and_then(|frames| {
@@ -2689,7 +3009,9 @@ mod real {
                                 mix_outs.play(&own_mixes, &set.mixes);
                                 state.mix_loud = finished.into_iter().map(|(id, loud)| (id, loud.max(before.iter().find(|(was, _)| *was == id).map_or(0.0, |(_, was)| was * 0.9)))).collect();
                                 state.out_loud = breakerbox_audio::mix::peak(&others).max(state.out_loud);
-                                ring_push(&own.mic.ring, others.iter().map(|value| (value * 32767.0) as i16));
+                                if let Some(mic) = &own.mic {
+                                    ring_push(&mic.ring, others.iter().map(|value| (value * 32767.0) as i16));
+                                }
                                 state.mic_breaks = BREAKS.load(std::sync::atomic::Ordering::Relaxed);
                                 if let Some(stream) = &own.stream {
                                     ring_push(&stream.ring, for_stream.iter().map(|value| (value * 32767.0) as i16));
@@ -2770,10 +3092,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("breakerbox-unit-micout-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Set::load(&dir), Set::default());
-        let set = Set { on: true, mic: Some("wave".into()), level: 140, muted: true, hear_self: true, effects: vec![Effect { on: true, what: What::LowCut { hz: 120.0 } }], effects_on: false, listen_alone: false, mic_name: mic_named(), guard: true, clip_categories: Vec::new(), clips: vec![ClipSet { name: clip_name(Path::new(r"C:\Sounds\Air horn.wav")), path: r"C:\Sounds\Air horn.wav".into(), level: 60, press: Press::default(), ..ClipSet::plain() }], own_devices: true, channels: Vec::new(), listen_on: None, listen_second: None, second_when_off: true, stream: false, eq_saved: vec![("Mine".to_string(), breakerbox_audio::effects::eq_presets().remove(1).1)], second_mix: false, mixes: Vec::new(), voice_in_mixes: Vec::new(), clips_in_mixes: Vec::new() };
+        let set = Set { on: true, channels_on: false, mic: Some("wave".into()), level: 140, muted: true, hear_self: true, effects: vec![Effect { on: true, what: What::LowCut { hz: 120.0 } }], effects_on: false, listen_alone: false, mic_name: mic_named(), guard: true, clip_categories: Vec::new(), clips: vec![ClipSet { name: clip_name(Path::new(r"C:\Sounds\Air horn.wav")), path: r"C:\Sounds\Air horn.wav".into(), level: 60, press: Press::default(), ..ClipSet::plain() }], own_devices: true, channels: Vec::new(), listen_on: None, listen_second: None, second_when_off: true, stream: false, eq_saved: vec![("Mine".to_string(), breakerbox_audio::effects::eq_presets().remove(1).1)], second_mix: false, mixes: Vec::new(), voice_in_mixes: Vec::new(), clips_in_mixes: Vec::new() };
         set.save(&dir);
         assert_eq!(Set::load(&dir), set);
         assert_eq!(clip_name(Path::new("sounds/Air horn.wav")), "Air horn");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_from_when_there_was_one_switch_turns_both_on_and_a_new_one_keeps_them_apart() {
+        let dir = std::env::temp_dir().join(format!("breakerbox-two-switches-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        std::fs::write(dir.join("micout.json"), r#"{"on":true,"level":100}"#).expect("the old file");
+        let old = Set::load(&dir);
+        assert!(old.on && old.channels_on && old.own_devices);
+        Set { on: false, ..old }.save(&dir);
+        let now = Set::load(&dir);
+        assert!(!now.on && now.channels_on && now.own_devices, "the channels stay on without the microphone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2813,7 +3148,7 @@ mod tests {
         assert!(name_taken(&channels, "game") && name_taken(&channels, "Mic out") && name_taken(&channels, "  ") && !name_taken(&channels, "Discord"));
         // Kept in the file with everything else.
         let dir = std::env::temp_dir().join(format!("breakerbox-unit-micout-channels-{}", std::process::id()));
-        let set = Set { on: true, own_devices: true, channels, ..Set::default() };
+        let set = Set { on: true, channels_on: true, own_devices: true, channels, ..Set::default() };
         set.save(&dir);
         assert_eq!(Set::load(&dir), set);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2909,6 +3244,8 @@ mod tests {
         let sample = Sample::default();
         assert!(sample.look().running);
         sample.change(Set { on: false, ..sample.set() });
+        assert!(sample.look().own_running, "the channels have a switch of their own");
+        sample.change(Set { channels_on: false, ..sample.set() });
         assert!(!sample.look().running);
         sample.play(0);
         assert_eq!(sample.look().playing, 1);
@@ -2939,7 +3276,7 @@ mod tests {
         let before: Vec<String> = endpoints().expect("the sound devices").into_iter().map(|endpoint| endpoint.id).collect();
         let channel = |name: &str, serial: &str, to_mic: bool| Channel { name: name.into(), serial: serial.into(), level: 100, muted: false, to_mic, usual: false, programs: Vec::new(), off_stream: name == "Music", effects: Vec::new(), color: 0, the_rest: false, mic_level: 100, stream_level: 100, icon: 0, in_second: false, second_level: 100, in_mixes: Vec::new(), games_start_full: false, games_start_at: half(), out_of_shares: false };
         let micout = open(dir.clone());
-        let set = Set { on: true, muted: true, own_devices: true, stream: true, second_mix: false, channels: vec![channel("Game", "BREAKERBOX-P003", false), channel("Music", "BREAKERBOX-P004", false)], effects: Vec::new(), ..Set::default() };
+        let set = Set { on: true, channels_on: true, muted: true, own_devices: true, stream: true, second_mix: false, channels: vec![channel("Game", "BREAKERBOX-P003", false), channel("Music", "BREAKERBOX-P004", false)], effects: Vec::new(), ..Set::default() };
         micout.change(set.clone());
         let began = Instant::now();
         let new = loop {
@@ -3361,7 +3698,7 @@ mod tests {
             }
             None
         };
-        let set = Set { on: true, muted: true, own_devices: true, mic_name: "Studio".into(), ..Set::default() };
+        let set = Set { on: true, channels_on: true, muted: true, own_devices: true, mic_name: "Studio".into(), ..Set::default() };
         micout.change(set.clone());
         let renamed = waited("Studio (Breakerbox)");
         println!("NAMED Studio (Breakerbox) after {renamed:?} s");

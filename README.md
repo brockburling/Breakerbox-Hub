@@ -26,7 +26,10 @@ Built from public documentation, and not tried on real ones yet
 - NZXT Kraken coolers, Smart Devices and RGB & Fan Controllers, when there is no Corsair hub
 - Fans on a Corsair Commander Pro, Commander Core, Commander Core XT or Commander ST, and the lights on the Core ones, when there is no iCUE LINK hub (new)
 - WLED strips, Govee lights and Philips Hue rooms on your home network (new)
+- The lights on a fifine AM8 Pro microphone (new)
 - Pointer speed, report rate and battery on over 100 Razer mice (new)
+- Buttons, pointer speeds, report rate and profiles of the Redragon M908 Impact, saved in the mouse (new)
+- A Razer Tartarus V2's keys given other jobs, with layouts read in from Razer Synapse 3 (new). Needs the driver Razer Synapse installs, and Synapse closed
 - AMD graphics cards: temperature and fans
 - Headsets from SteelSeries (Arctis 1, 7, 7+, 9 and Nova families), Logitech, Corsair (Void, HS70, HS80 Max, Virtuoso Max) and HyperX (Cloud II and Alpha Wireless, III, III S, Flight)
 - Xbox, PS4 and PS5 controllers, the Xbox Adaptive and PlayStation Access controllers, and other game controllers Windows lists, with the real button names of over 860 of them
@@ -54,6 +57,7 @@ Lighting
 Mouse and keyboard
 - Pointer speeds, report rate, battery and the profiles, storable in the mouse memory
 - Remap any mouse button, and swap keyboard keys
+- More than one mouse at a time, each with its own settings and lights
 
 Headset and controllers (new, not tried on real hardware yet)
 - Sidetone, battery, auto-off and equalizer for many SteelSeries, Logitech, Corsair and HyperX headsets
@@ -76,6 +80,7 @@ Camera
 The app
 - No account, no telemetry, and it never goes online
 - One process in the tray
+- See which apps start with Windows and what each one costs at startup and right now, and turn them on or off (new)
 - A short walk-through the first time you open it
 - Colors, shape and size you can change
 - Settings backups, by hand or automatically
@@ -88,15 +93,16 @@ What it needs
 
 - Windows 10 or 11, 64-bit. On Windows 10, Breakerbox Camera works in 64-bit apps like Discord, OBS and most browsers, but not in Windows' own Camera app
 - Administrator permission. The About page says what it is used for
-- For the microphone and sound channels: usbip-win2, a free, open driver. Setup offers it, and you can leave it out. Restart the PC after it is installed
-- For processor temperature (AMD and Intel), memory lights and motherboard fans: PawnIO, a signed driver. Setup offers it too. On AMD, AMD's Ryzen Master Monitoring SDK works for the temperature instead
+- For the microphone and sound channels: usbip-win2, a free, open driver. The Sound page offers to install it the first time you want your microphone there. Restart the PC after it is installed
+- For processor temperature (AMD and Intel), memory lights and motherboard fans: PawnIO, a signed driver. Setup offers it, and you can leave it out. On AMD, AMD's Ryzen Master Monitoring SDK works for the temperature instead
 - Background blur works on any PC and uses the processor. With an NVIDIA RTX card and NVIDIA's video effects installed, the graphics card does it instead
 - On Windows N editions: Microsoft's Media Feature Pack, a free optional feature in Windows' settings
 
 Good to know
 
 - Close iCUE, G HUB, Razer Synapse, Wave Link or Camera Hub before using Breakerbox on the same device. Two apps can't share it
-- A keypad such as a Razer Tartarus sends ordinary keys, and Windows only lets a driver in its core tell one keyboard's keys from another's. Breakerbox installs no such driver, so the keypad's keys can't be given other jobs here. Bind the keys the keypad sends in each game instead
+- A keypad such as a Razer Tartarus sends ordinary keys, and only a driver inside Windows can tell one keyboard's keys from another's. Breakerbox installs no such driver: for a Tartarus V2 it uses the one Razer Synapse leaves on the PC, so the keypad's keys can only be given other jobs on a PC that has had Synapse installed
+- About lists the extra drivers on your PC, each with a button to uninstall it
 - Breakerbox never touches a game. Drivers are another matter: FACEIT's anti-cheat won't start while PawnIO is installed. If you play games with anti-cheat, try each one after installing a driver
 - Setup isn't signed, so Windows may warn you the first time you open it
 - Breakerbox controls real fans. It hands them back to the hub when it closes, but keep an eye on your temperatures at first
@@ -125,7 +131,7 @@ These are built, but nobody has fully tried them on real hardware:
 - Everything after the PC sleeps and wakes
 - Windows 10, and Breakerbox Camera on it
 - Motherboard fan headers. Reading the speeds was tried on one ASRock board, and setting them hasn't been tried yet
-- Setup installing usbip-win2 on a PC that doesn't have it yet
+- Installing usbip-win2 from the Sound page, and taking a driver off again from About
 - Background blur on a PC with AMD or Intel graphics. It was only tried on test pictures
 - Quitting or updating while a game plays through a channel
 - The warnings when an app uses the unfiltered microphone or camera

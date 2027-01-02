@@ -63,7 +63,8 @@ impl Job {
             [0x80, 0x01, high, low] => Job::Click(u16::from_be_bytes([high, low])),
             [0x80, 0x02, held, key] => Job::Key { held, key },
             [0x80, 0x03, high, low] => Job::Media(u16::from_be_bytes([high, low])),
-            [0x90, what, 0, 0] => Job::Mouse(what),
+            // (A G502 HERO set up in G HUB fills the last two with 0xFF.)
+            [0x90, what, 0, 0] | [0x90, what @ 1..=0x0C, 0xFF, 0xFF] => Job::Mouse(what),
             [0xFF, 0xFF, 0xFF, 0xFF] => Job::Nothing,
             other => Job::Other(other),
         }
@@ -743,6 +744,13 @@ mod tests {
         let sum = check_sum(&bytes[..253]).to_be_bytes();
         bytes[253..].copy_from_slice(&sum);
         Profile::read(bytes, 11).expect("a profile")
+    }
+
+    #[test]
+    fn a_g502_heros_dpi_and_tilt_buttons_are_known_whatever_fills_them_out() {
+        let says: Vec<String> = [3u8, 4, 7, 1, 2, 10].map(|what| Job::read([0x90, what, 0xFF, 0xFF]).says()).to_vec();
+        assert!(says.iter().all(|says| !says.starts_with("Something else") && !says.starts_with("Mouse function")), "{says:?}");
+        assert_eq!((says[3].as_str(), says[4].as_str()), ("Scroll left", "Scroll right"));
     }
 
     #[test]

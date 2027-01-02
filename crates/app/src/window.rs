@@ -24,12 +24,16 @@ mod film;
 mod controller;
 mod gallery;
 mod headset;
+mod keypad;
 mod maker;
 mod outputs;
 mod backups;
+mod drivers;
 mod changes;
 mod netlights;
+mod mice;
 mod profiles;
+mod startup;
 mod quiet;
 mod phones;
 mod voice;
@@ -56,6 +60,7 @@ enum Section {
     Controller,
     Camera,
     Sound,
+    Startup,
     Look,
     About,
 }
@@ -83,6 +88,7 @@ impl Shots {
             "cooling" => Section::Cooling,
             "lighting" => Section::Lighting,
             "headset" => Section::Headset,
+            "startup" => Section::Startup,
             "controller" => Section::Controller,
             "mouse" => Section::Mouse,
             "keyboard" => Section::Keyboard,
@@ -531,6 +537,29 @@ struct Panel {
     others_kept: crate::other_lights::Kept,
     others_job: Option<Receiver<Result<(), String>>>,
     others_note: String,
+    drivers: drivers::Drivers,
+    slowly: Option<Slowly>,
+    /// A test's or a picture's keypad, in place of the real one.
+    keypad_sample: Option<(crate::keypad::Set, crate::keypad::Status, bool)>,
+    keypad_note: String,
+    /// A test's other makers' gear, in place of the PC's own.
+    gear_sample: Option<Vec<crate::desk::Gear>>,
+    /// A mouse that isn't Logitech's or Razer's: as last heard, what is
+    /// held on its page, and how many of its changes were done by then.
+    more_mice: crate::more_mice::View,
+    more_mice_sample: Option<crate::more_mice::View>,
+    m908_wanted: Option<breakerbox_gear::redragon::Settings>,
+    m908_done: u32,
+    /// Trying the ways a mouse's lights can be set: which mouse, which
+    /// way, and how its on-board memory stood; then how that ended.
+    light_test: Option<(String, usize, Option<bool>)>,
+    light_tested: Option<(String, Option<usize>)>,
+    /// Which mouse the Mouse page shows, once one was picked.
+    mouse_picked: Option<mice::Which>,
+    /// A test's or a picture's startup apps, in place of the PC's own.
+    startup_sample: Option<crate::startup::View>,
+    /// The key of the keypad whose job is being changed.
+    keypad_picked: Option<u8>,
     /// Pictures and tests: every device counts as plugged in.
     everything_plugged: bool,
     /// A camera is plugged in or built in.
@@ -687,6 +716,27 @@ impl Panel {
             others_kept: crate::other_lights::Kept::default(),
             others_job: None,
             others_note: String::new(),
+            drivers: if shots.is_some() || cfg!(test) { drivers::Drivers::made_up() } else { drivers::Drivers::default() },
+            slowly: None,
+            // For a picture of the keypad's card.
+            keypad_sample: std::env::var_os("BREAKERBOX_SHOTS_KEYPAD").filter(|_| shots.is_some()).map(|_| {
+                let out = |scan, ctrl| crate::keypad::Out { scan, ctrl, ..Default::default() };
+                let keys = [(1, out(2, true)), (2, out(3, true)), (6, out(0x1D, false)), (7, out(0x22, false)), (11, out(0x10, false)), (12, out(5, false)), (16, out(0x12, false)), (breakerbox_gear::razer_keys::THUMB, out(0x29, false)), (breakerbox_gear::razer_keys::UP, out(0x11, false))];
+                let layouts = vec![crate::keypad::Layout { name: "Keymap 1".into(), keys: Default::default() }, crate::keypad::Layout { name: "Keymap 2".into(), keys: keys.into() }];
+                (crate::keypad::Set { on: true, layout: 1, layouts }, crate::keypad::Status::Running, true)
+            }),
+            keypad_note: String::new(),
+            gear_sample: std::env::var_os("BREAKERBOX_LIGHT_TEST").filter(|_| shots.is_some()).map(|_| vec![crate::desk::Gear { key: "gear:046d:c08b".into(), name: "G502 X LIGHTSPEED".into(), kind: breakerbox_gear::Kind::Mouse, says: None, held_by: None, moves: true, can_try: true }]),
+            more_mice: Default::default(),
+            // (A picture shows a made-up one beside the pretend mouse; a test, the one it puts there.)
+            more_mice_sample: (shots.is_some() || cfg!(test)).then(|| if std::env::var_os("BREAKERBOX_PRETEND").is_some() && !cfg!(test) { mice::made_up() } else { Default::default() }),
+            m908_wanted: None,
+            m908_done: 0,
+            light_test: std::env::var_os("BREAKERBOX_LIGHT_TEST").filter(|_| shots.is_some()).map(|_| ("gear:046d:c08b".to_string(), 0, None)),
+            light_tested: None,
+            mouse_picked: std::env::var_os("BREAKERBOX_OTHER_MOUSE").filter(|_| shots.is_some()).map(|_| mice::Which::M908),
+            startup_sample: (shots.is_some() || cfg!(test)).then(startup::made_up),
+            keypad_picked: std::env::var_os("BREAKERBOX_SHOTS_KEYPAD").map(|_| 1),
             everything_plugged: shots.is_some(),
             camera_plugged: true,
             phone: phones::Adding::default(),
@@ -782,13 +832,21 @@ impl Panel {
 
     fn refresh_the_rest(&mut self) {
         if self.shots.is_none() {
-            self.camera_plugged = breakerbox_hid::camera_plugged();
-            self.nzxt_plugged = breakerbox_gear::nzxt_here();
-            if matches!(self.section, Section::Home | Section::Cooling | Section::Lighting) {
-                self.icue_service_stopped = icue_service_is_stopped();
-            }
-            if self.section == Section::Lighting {
-                self.others = crate::other_lights::look();
+            // What Windows takes a while to say is asked on a thread of its
+            // own and taken in a second later. Asked here, on the thread
+            // that draws, it held the window up: on a friend's PC with many
+            // devices a drawing took up to two seconds, every few minutes,
+            // and this thread used more of the processor than the lights did.
+            let slowly = self.slowly.get_or_insert_with(Slowly::start);
+            slowly.ask(matches!(self.section, Section::Home | Section::Cooling | Section::Lighting), self.section == Section::Lighting);
+            if let Some(found) = slowly.take() {
+                (self.camera_plugged, self.nzxt_plugged) = (found.camera, found.nzxt);
+                if let Some(stopped) = found.icue_stopped {
+                    self.icue_service_stopped = stopped;
+                }
+                if let Some(others) = found.others.filter(|_| self.others_job.is_none()) {
+                    self.others = others;
+                }
             }
             if matches!(self.section, Section::Cooling | Section::Lighting) {
                 self.others_kept = crate::other_lights::Kept::load(&self.dir);
@@ -970,19 +1028,23 @@ impl Panel {
             _ => return,
         };
         self.others_job = None;
-        self.others_note = done.err().unwrap_or_default();
+        if let Err(why) = done {
+            self.others_note = why;
+        }
         self.others = if self.shots.is_some() { std::mem::take(&mut self.others) } else { crate::other_lights::look() };
     }
 
     /// Stops or starts other makers' lighting services. Windows may ask
     /// the user first, so it is done off to one side.
     fn other_lights(&mut self, stop: bool, names: Vec<String>) {
+        // Windows doesn't always heed its own switch at once.
+        let windows = names.iter().any(|name| name == crate::other_lights::DYNAMIC);
         let (done, job) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = done.send(crate::other_lights::ask(stop, &names));
         });
         self.others_job = Some(job);
-        self.others_note.clear();
+        self.others_note = if windows { "If your lights don't follow, sign out of Windows and back in.".to_string() } else { String::new() };
     }
 
     /// Opens the editor on one preset.
@@ -1383,10 +1445,10 @@ impl Panel {
         let moment = ui.input(|input| input.time) as f32;
         // An effect that moves is drawn moving.
         if lights.effect != LightEffect::Steady && !lights.off {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            lively(ui.ctx(), Duration::from_millis(33));
         }
         if breakerbox_cooling::layers::moving(&layers) {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            lively(ui.ctx(), Duration::from_millis(33));
         }
         if crate::engine::by_sound(lights) && self.shots.is_none() {
             crate::soundlight::heed();
@@ -1541,7 +1603,7 @@ impl Panel {
                         ui.data_mut(|data| data.insert_temp(turning, (along, time)));
                         let turned = along as f32 * std::f32::consts::TAU;
                         painter.circle_filled(at + Vec2::new(turned.cos(), turned.sin()) * (r - 5.0 * scale), (3.0 * scale).max(2.0), l.text);
-                        ui.ctx().request_repaint_after(Duration::from_millis(33));
+                        lively(ui.ctx(), Duration::from_millis(33));
                     }
                 }
                 None => {
@@ -2110,23 +2172,34 @@ impl Panel {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.label(&other.title);
-                                ui.label(RichText::new(format!("{} · {}", other.maker, if other.running { "Running" } else { "Stopped" })).color(l.dim));
+                                ui.label(RichText::new(format!("{} · {}", other.maker, match (other.maker, other.running) {
+                                    ("Windows", true) => "On",
+                                    ("Windows", false) => "Off",
+                                    (_, true) => "Running",
+                                    (_, false) => "Stopped",
+                                })).color(l.dim));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add_enabled(!busy, egui::Button::new(if other.running { "Stop" } else { "Start" })).clicked() {
+                                if ui.add_enabled(!busy, egui::Button::new(match (other.maker, other.running) {
+                                    ("Windows", true) => "Turn off",
+                                    ("Windows", false) => "Turn on",
+                                    (_, true) => "Stop",
+                                    (_, false) => "Start",
+                                })).clicked() {
                                     others_asked = Some((other.running, vec![other.name.clone()]));
                                 }
                             });
                         });
                     }
                     let mut keep = self.others_kept.keep_stopped;
-                    if tick_box(ui, &mut keep, "Keep these services stopped").changed() {
+                    if tick_box(ui, &mut keep, if self.others.iter().any(|other| other.maker == "Windows") { "Keep these stopped" } else { "Keep these services stopped" }).changed() {
                         keep_asked = Some(keep);
                     }
                     let note = if busy {
                         "Working…"
                     } else if self.others.iter().any(|other| other.running) {
-                        "These can change your lights while they run."
+                        // (Razer's and Logitech's also run their apps' key bindings and macros: said before one is stopped.)
+                        if self.others.iter().any(|other| other.running && matches!(other.maker, "Razer" | "Logitech")) { "These can change your lights while they run. Stopping one also stops the key bindings and macros set up in its maker's app." } else { "These can change your lights while they run." }
                     } else if keep {
                         "Stops them every time Breakerbox starts."
                     } else {
@@ -2818,7 +2891,7 @@ impl Panel {
         if !self.has_page(self.section) {
             self.section = Section::Home;
         }
-        let near: Vec<(Section, &str)> = [(Section::Home, "Home"), (Section::Cooling, "Cooling"), (Section::Lighting, "Lighting"), (Section::Mouse, "Mouse"), (Section::Keyboard, "Keyboard"), (Section::Headset, "Headset"), (Section::Controller, "Controller"), (Section::Camera, "Camera"), (Section::Sound, "Sound")].into_iter().filter(|(section, _)| self.has_page(*section)).collect();
+        let near: Vec<(Section, &str)> = [(Section::Home, "Home"), (Section::Cooling, "Cooling"), (Section::Lighting, "Lighting"), (Section::Mouse, "Mouse"), (Section::Keyboard, "Keyboard"), (Section::Headset, "Headset"), (Section::Controller, "Controller"), (Section::Camera, "Camera"), (Section::Sound, "Sound"), (Section::Startup, "Startup")].into_iter().filter(|(section, _)| self.has_page(*section)).collect();
         // Every tab there is has to fit: first the name goes (the logo
         // stands for it), then the tabs sit closer, then their words shrink.
         let long = |ui: &egui::Ui, text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_string(), font, l.text).size().x;
@@ -2923,16 +2996,32 @@ impl Panel {
                         ui.add_enabled_ui(now.usbip, |ui| {
                             voice::switch(ui, l, &mut set.on);
                         });
-                        // One switch: the channels come and go with the microphone.
-                        set.own_devices = set.on;
                     });
                 });
                 if !now.usbip {
-                    ui.label(RichText::new("Microphone effects and channels need usbip-win2, a free, open-source driver. Open Breakerbox Setup again to add it, or get it from its own page.").color(l.second));
-                    if ui.button("Get usbip-win2").clicked() {
-                        crate::platform::open_link(crate::micout::USBIP_SITE);
+                    // The driver is added from here, the first time the microphone is wanted, with its own installer that Setup left beside Breakerbox.
+                    self.drivers_now();
+                    let (carried, busy) = (self.drivers.known.iter().any(|one| one.key == "usbip" && one.can_add), self.drivers.job.is_some());
+                    let installed = self.drivers.known.iter().any(|one| one.key == "usbip" && one.there);
+                    if installed {
+                        ui.label(RichText::new("The sound driver is installed. Restart your PC to finish, then switch your microphone on here.").color(l.second));
+                    } else if carried {
+                        ui.label(RichText::new("Microphone effects and channels need usbip-win2, a free, open-source signed driver. USB devices may stop for a moment while it installs, and your PC needs a restart afterward.").color(l.second));
+                        if ui.add_enabled(!busy, egui::Button::new("Install the sound driver")).on_hover_text("Installs usbip-win2. Windows asks first.").clicked() {
+                            self.driver_asked("usbip", true);
+                        }
+                    } else {
+                        ui.label(RichText::new("Microphone effects and channels need usbip-win2, a free, open-source driver. Get it from its own page.").color(l.second));
+                        if ui.button("Get usbip-win2").clicked() {
+                            crate::platform::open_link(crate::micout::USBIP_SITE);
+                        }
                     }
-                    ui.label(RichText::new("If you play games with anti-cheat, open each one after installing to make sure it still starts.").color(l.dim));
+                    if busy {
+                        ui.label(RichText::new("Working…").color(l.dim));
+                    } else if !self.drivers.note.is_empty() {
+                        ui.label(RichText::new(&self.drivers.note).color(l.second));
+                    }
+                    ui.label(RichText::new("If you play games with anti-cheat, open each one after installing to make sure it still starts. You can take the driver off again on the About page.").color(l.dim));
                     return;
                 }
                 if let Some(why) = &now.problem {
@@ -2959,7 +3048,7 @@ impl Panel {
                                 let along = (time * 0.9 + dot as f32 / 3.0).fract();
                                 ui.painter().circle_filled(egui::pos2(from + (to - from) * along, y), 3.0, l.accent.gamma_multiply(0.4 + 0.6 * loud.sqrt().min(1.0)));
                             }
-                            ui.ctx().request_repaint_after(Duration::from_millis(33));
+                            lively(ui.ctx(), Duration::from_millis(33));
                         }
                     }
                     for (stop, left) in stops.iter().zip(lefts) {
@@ -3108,7 +3197,7 @@ impl Panel {
         }
         // The bars move while sound flows.
         if now.running {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            lively(ui.ctx(), Duration::from_millis(33));
         }
     }
 
@@ -3343,6 +3432,9 @@ impl Panel {
         }
         let mut lights = self.keys_lights.clone().unwrap_or_else(|| self.cooling.lighting.clone());
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if self.keypad_tile(ui, l) {
+                ui.add_space(14.0);
+            }
             show_tile(ui, l, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width().floor());
@@ -3352,8 +3444,6 @@ impl Panel {
                         tick_box(ui, &mut lights.keyboard, "Lights");
                         let trouble = matches!(keyboard.state, MemoryState::NotFound | MemoryState::Problem(_));
                         ui.label(RichText::new(keyboard_says(&keyboard, lights.keyboard)).color(if trouble { l.second } else { l.dim }));
-                    } else if crate::desk::look().iter().any(|gear| gear.kind == breakerbox_gear::Kind::Keyboard) {
-                        ui.label(RichText::new("To change the lights, go to the Lighting page.").color(l.dim));
                     }
                     let lit = own_page && lights.keyboard;
                     let remaps = self.remaps_wanted.clone().or_else(|| self.remaps_saved.clone().ok()).unwrap_or_default();
@@ -3391,7 +3481,7 @@ impl Panel {
                     let layers = crate::engine::layers_of(&lights);
                     let moment = ui.input(|input| input.time) as f32;
                     if lit && breakerbox_cooling::layers::moving(&layers) {
-                        ui.ctx().request_repaint_after(Duration::from_millis(33));
+                        lively(ui.ctx(), Duration::from_millis(33));
                     }
                     for key in KEYS.iter().filter(there) {
                         let at = egui::Rect::from_min_size(frame.min + Vec2::new(key.x, key.y) * unit, Vec2::new(key.wide, key.high) * unit).shrink(2.0);
@@ -3438,6 +3528,9 @@ impl Panel {
                         ui.horizontal(several);
                     }
                     self.key_jobs(ui, l, &remaps);
+                    if !own_page {
+                        self.gear_lights_in(ui, l, breakerbox_gear::Kind::Keyboard, None, &mut lights);
+                    }
                     if !lit {
                         return;
                     }
@@ -3546,7 +3639,7 @@ impl Panel {
                 }
                 // The picture lights each button as it is pressed, whoever does its job.
                 let down = if now.own_memory.is_some() && ui.input(|input| input.focused) {
-                    ui.ctx().request_repaint_after(Duration::from_millis(40));
+                    lively(ui.ctx(), Duration::from_millis(40));
                     crate::mouse_live::pressed()
                 } else {
                     0
@@ -3719,6 +3812,132 @@ impl Panel {
         });
     }
 
+    fn lit_gear(&self, kind: breakerbox_gear::Kind) -> Vec<crate::desk::Gear> {
+        self.gear_sample.clone().unwrap_or_else(crate::desk::look).into_iter().filter(|one| one.kind == kind).collect()
+    }
+
+    /// The lights of a mouse or keyboard of another maker, on its own
+    /// page: the same choice as on the Lighting page, which each follows
+    /// unless it is given a color of its own.
+    fn gear_lights(&mut self, ui: &mut egui::Ui, l: &Look, kind: breakerbox_gear::Kind, only: Option<&str>) {
+        let mut lights = self.keys_lights.clone().unwrap_or_else(|| self.cooling.lighting.clone());
+        self.gear_lights_in(ui, l, kind, only, &mut lights);
+        // Handed to the engine once the pointer is let go.
+        if lights != self.cooling.lighting && !ui.input(|input| input.pointer.any_down()) {
+            self.ask_cooling(Request::CoolingLights { lighting: lights.clone() });
+        }
+        self.keys_lights = (lights != self.cooling.lighting).then_some(lights);
+        if let Some(one) = self.lit_gear(kind).into_iter().find(|one| one.can_try && one.held_by.is_none() && only.is_none_or(|only| one.key == only || one.name == only)) {
+            self.light_test(ui, l, &one);
+        }
+    }
+
+    /// For a mouse that takes colors and doesn't show them: each known way
+    /// in a color of its own, until the user sees one.
+    fn light_test(&mut self, ui: &mut egui::Ui, l: &Look, one: &crate::desk::Gear) {
+        use breakerbox_gear::logitech::ZONE_WAYS;
+        let live = self.shots.is_none() && self.gear_sample.is_none();
+        let testing = self.light_test.clone().filter(|(key, ..)| *key == one.key);
+        // The page's own mouse: some ways need its on-board memory on, or off.
+        let main = one.name == self.mouse_now.name;
+        let memory = self.mouse_now.own_memory.filter(|_| main);
+        let begin = |panel: &mut Panel, way: usize, was: Option<bool>| {
+            if memory.is_some_and(|on| on != ZONE_WAYS[way].own_memory) {
+                panel.mice.set_own_memory(ZONE_WAYS[way].own_memory);
+                panel.mouse_now.own_memory = Some(ZONE_WAYS[way].own_memory);
+            }
+            if live {
+                crate::desk::try_way(&one.key, Some(way));
+            }
+            panel.light_test = Some((one.key.clone(), way, was));
+            panel.light_tested = None;
+        };
+        let Some((_, way, was)) = testing else {
+            if ui.button("Color not showing?").on_hover_text("Tries other ways to light this mouse, one color at a time.").clicked() {
+                begin(self, 0, memory);
+            }
+            match &self.light_tested {
+                Some((key, Some(way))) if *key == one.key => {
+                    ui.label(RichText::new(if ZONE_WAYS[*way].own_memory { "Found one that works. Your color is set that way from now on. Keep On-board memory on for it." } else { "Found one that works. Your color is set that way from now on." }).color(l.dim));
+                }
+                Some((key, None)) if *key == one.key => {
+                    ui.label(RichText::new("None of the colors showed. The results are in Copy PC details on the About page.").color(l.second));
+                }
+                _ => {}
+            }
+            return;
+        };
+        if live {
+            crate::desk::still_trying(&one.key, way);
+            ui.ctx().request_repaint_after(Duration::from_secs(2));
+        }
+        let how = &ZONE_WAYS[way];
+        ui.label(RichText::new(format!("Test {} of {}. Give each color about 5 seconds.", way + 1, ZONE_WAYS.len())).color(l.dim));
+        ui.label(if how.fades { format!("Is the light on the mouse {}, fading in and out?", how.named) } else { format!("Is the light on the mouse {}?", how.named) });
+        let (mut ended, mut seen) = (false, None);
+        ui.horizontal(|ui| {
+            if ui.button("Yes").clicked() {
+                (ended, seen) = (true, Some(way));
+            }
+            if ui.button("No").clicked() {
+                if way + 1 < ZONE_WAYS.len() {
+                    begin(self, way + 1, was);
+                } else {
+                    ended = true;
+                }
+            }
+            if ui.button("Stop").clicked() {
+                ended = true;
+                self.light_test = None;
+            }
+        });
+        if !ended {
+            return;
+        }
+        // (Stopped early says nothing about the ways.)
+        self.light_tested = self.light_test.take().map(|_| (one.key.clone(), seen));
+        if live {
+            match seen {
+                Some(way) => crate::desk::use_way(&one.key, way),
+                None => crate::desk::try_way(&one.key, None),
+            }
+        }
+        if seen.is_none()
+            && let (Some(was), Some(on)) = (was, memory)
+            && was != on
+        {
+            self.mice.set_own_memory(was);
+            self.mouse_now.own_memory = Some(was);
+        }
+    }
+
+    fn gear_lights_in(&self, ui: &mut egui::Ui, l: &Look, kind: breakerbox_gear::Kind, only: Option<&str>, lights: &mut Lighting) {
+        // (One alone, by its key or its name.)
+        let gear: Vec<crate::desk::Gear> = self.lit_gear(kind).into_iter().filter(|one| only.is_none_or(|only| one.key == only || one.name == only)).collect();
+        if gear.is_empty() {
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.add_space(4.0);
+        caption(ui, l, "LIGHTS");
+        for one in &gear {
+            if gear.len() > 1 {
+                ui.label(&one.name);
+            }
+            if let Some(trouble) = &one.says {
+                ui.label(RichText::new(trouble).color(l.second));
+            }
+            custom_color(ui, l, lights, &one.key);
+            if !lights.each.contains_key(&one.key) {
+                ui.label(RichText::new(if one.moves { "Follows the color and effect on the Lighting page." } else { "Follows the color on the Lighting page." }).color(l.dim));
+            }
+        }
+        // (Said already by every one that follows.)
+        if gear.iter().all(|one| lights.each.contains_key(&one.key)) {
+            ui.label(RichText::new("Brightness and effects are set on the Lighting page.").color(l.dim));
+        }
+    }
+
     fn mouse_page(&mut self, ui: &mut egui::Ui, l: &Look) {
         use crate::mouse::{MouseState, rate_label};
         let now = self.mouse_now.clone();
@@ -3849,6 +4068,10 @@ impl Panel {
                             staying_context(&chip, &mut menu);
                         }
                         // One more, where the mouse has room: a copy of the one in use under a new name.
+                        // (On the next line where this one is full: on its own it would squeeze itself.)
+                        if ui.available_size_before_wrap().x < 110.0 {
+                            ui.end_row();
+                        }
                         ui.add_enabled_ui(!asleep && now.profiles_room, |ui| {
                             staying_menu(ui, "+ Profile", |ui| {
                                 let typing = ui.id().with("new mouse profile");
@@ -3921,6 +4144,7 @@ impl Panel {
                     ui.label(RichText::new("Buttons set to DPI up, DPI down or DPI cycle step through these speeds.").color(l.dim));
                     self.mouse_speeds = (speeds != stored).then_some(speeds);
                 }
+                self.gear_lights(ui, l, breakerbox_gear::Kind::Mouse, Some(&now.name));
             });
         });
         if let Some(speeds) = speeds_asked {
@@ -4526,7 +4750,14 @@ impl Panel {
         let on_raw = self.micout.look().on_raw;
         let microphone = if let Some(first) = on_raw.first() {
             format!("Microphone  ·  {} is on the unfiltered mic", crate::micout::program_shown(first))
-        } else if sound.on { format!("Microphone  ·  On, {} channel{}", sound.channels.len(), if sound.channels.len() == 1 { "" } else { "s" }) } else { "Microphone  ·  Off".to_string() };
+        } else {
+            let channels = match sound.channels.len() {
+                _ if !sound.channels_on => "channels off".to_string(),
+                1 => "1 channel".to_string(),
+                count => format!("{count} channels"),
+            };
+            format!("Microphone  ·  {}, {channels}", if sound.on { "On" } else { "Off" })
+        };
         let starting = format!("Start with Windows  ·  {}", if self.starts_with_windows { "On" } else { "Off" });
         let fans_on = match &self.cooling.state {
             CoolingState::InCharge => Some(true),
@@ -4690,6 +4921,8 @@ impl Panel {
         for gear in desk {
             let listed = self.devices.iter().position(|device| gear.key == format!("gear:{:04x}:{:04x}", device.vid, device.pid));
             let card = HomeCard { held_by: gear.held_by.map(str::to_string), page: Some(Section::Lighting), picks: Some(gear.key), ..HomeCard::new(gear_kind(gear.kind), gear.name, "Lighting") };
+            // A keypad is drawn as the keyboard it is listed as: its card says what it is, and that only its lights are Breakerbox's.
+            let card = if ["Tartarus", "Orbweaver", "Nostromo"].iter().any(|keypad| card.name.contains(keypad)) { HomeCard { line: "Keypad · Lighting only".to_string(), ..card } } else { card };
             match listed {
                 Some(place) => cards[place] = card,
                 None => cards.push(card),
@@ -5063,6 +5296,8 @@ impl Panel {
         ui.add_space(14.0);
         self.backups_tile(ui, l);
         ui.add_space(14.0);
+        self.drivers_tile(ui, l);
+        ui.add_space(14.0);
         // Why Windows asks when Breakerbox starts.
         show_tile(ui, l, |ui| {
             ui.set_width(ui.available_width());
@@ -5106,7 +5341,26 @@ impl Panel {
             }
         }
         let Some(shots) = &self.shots else { return };
-        ctx.request_repaint();
+        // With a pace (milliseconds) the window is drawn as often as in real use, to measure what that costs.
+        static BEGAN: std::sync::OnceLock<(Instant, f64)> = std::sync::OnceLock::new();
+        let pace = std::env::var("BREAKERBOX_SHOTS_PACE").ok().and_then(|pace| pace.parse::<u64>().ok());
+        match pace {
+            Some(pace) => ctx.request_repaint_after(Duration::from_millis(pace)),
+            None => ctx.request_repaint(),
+        }
+        if pace.is_some() && self.frames >= 20 {
+            // Who asked for this picture, counted.
+            static CAUSES: std::sync::Mutex<std::collections::BTreeMap<String, u32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+            let mut causes = CAUSES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            for cause in ctx.repaint_causes() {
+                *causes.entry(cause.to_string()).or_default() += 1;
+            }
+            let (began, busy) = BEGAN.get_or_init(|| (Instant::now(), crate::platform::own_thread_time()));
+            if self.frames + 1 == shots.after_frames {
+                let (count, drawn) = crate::log::drawings();
+                let _ = std::fs::write(shots.dir.join("cost.txt"), format!("{} drawings in {:.1} s; this thread was busy {:.2} s; the page's own drawing took {drawn:.2} s over {count}; asked for by {causes:?}", self.frames - 20, began.elapsed().as_secs_f64(), crate::platform::own_thread_time() - busy));
+            }
+        }
         if !self.shot_asked && self.frames >= shots.after_frames {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             self.shot_asked = true;
@@ -5317,6 +5571,46 @@ fn graph(ui: &mut egui::Ui, l: &Look, id: impl std::hash::Hash, range: (f32, f32
             let (reading, percent) = points[index];
             painter.text(egui::pos2(centre.x.round(), (centre.y - 14.0).round()), egui::Align2::CENTER_BOTTOM, format!("{reading:.0} °C  {percent} %"), small.clone(), l.text);
         }
+    }
+}
+
+/// What the window wants to know that Windows is slow to say: found on
+/// a thread of its own, one look at a time, and kept for the window.
+struct Slowly {
+    asked: std::sync::mpsc::SyncSender<(bool, bool)>,
+    found: Arc<std::sync::Mutex<Option<SlowFound>>>,
+}
+
+struct SlowFound {
+    camera: bool,
+    nzxt: bool,
+    /// Only looked at where a page shows them.
+    icue_stopped: Option<bool>,
+    others: Option<Vec<crate::other_lights::Other>>,
+}
+
+impl Slowly {
+    fn start() -> Slowly {
+        let (asked, asks) = std::sync::mpsc::sync_channel::<(bool, bool)>(1);
+        let found = Arc::new(std::sync::Mutex::new(None));
+        let kept = found.clone();
+        // Ends by itself when the window is gone and nothing asks any more.
+        let _ = std::thread::Builder::new().name("window: slow looks".into()).spawn(move || {
+            for (icue, others) in asks {
+                let now = SlowFound { camera: breakerbox_hid::camera_plugged(), nzxt: breakerbox_gear::nzxt_here(), icue_stopped: icue.then(icue_service_is_stopped), others: others.then(crate::other_lights::look) };
+                *kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now);
+            }
+        });
+        Slowly { asked, found }
+    }
+
+    /// Asks for one more look. One still being taken is enough: the ask is dropped then.
+    fn ask(&self, icue: bool, others: bool) {
+        let _ = self.asked.try_send((icue, others));
+    }
+
+    fn take(&self) -> Option<SlowFound> {
+        self.found.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
     }
 }
 
@@ -6171,6 +6465,7 @@ fn gear_kind(kind: breakerbox_gear::Kind) -> Kind {
         breakerbox_gear::Kind::Controller => Kind::Controller,
         breakerbox_gear::Kind::Hub => Kind::Hub,
         breakerbox_gear::Kind::Lights => Kind::Lights,
+        breakerbox_gear::Kind::Microphone => Kind::Microphone,
         breakerbox_gear::Kind::Other => Kind::Other,
     }
 }
@@ -6507,11 +6802,25 @@ impl eframe::App for Panel {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // (The first few build the fonts and read every settings file.)
-        let _drawing = crate::log::doing("drawing the window", Duration::from_millis(if ctx.cumulative_pass_nr() < 3 { 3000 } else { 700 }));
+        let _drawing = crate::log::doing(&format!("drawing the window ({:?})", self.section), Duration::from_millis(if ctx.cumulative_pass_nr() < 3 { 3000 } else { 700 }));
         let began = Instant::now();
         self.draw(ctx);
+        crate::log::drawn(began.elapsed());
         self.camera_smooth.took(began.elapsed(), Instant::now());
     }
+}
+
+/// Asks for the next picture of something that moves. In the window the
+/// user is working in, as soon as `every` says; in one that is only
+/// there beside a game or another program, ten times a second: enough
+/// for level bars to be followed, at a third of the work.
+fn lively(ctx: &egui::Context, every: Duration) {
+    let (focused, frame) = ctx.input(|input| (input.focused, input.predicted_dt));
+    let every = if focused { every } else { every.max(Duration::from_millis(100)) };
+    // egui takes a frame's length off whatever is asked for, so as not to
+    // come late. Left at that, 33 ms came after 17: twice the pictures
+    // meant (measured: 60 a second). It is added back here.
+    ctx.request_repaint_after(every + Duration::try_from_secs_f32(frame).unwrap_or_default());
 }
 
 /// What the engine said at one look.
@@ -6749,12 +7058,13 @@ impl Panel {
                 Section::Cooling => self.cooling_page(ui, &l),
                 Section::Lighting => self.lighting_page(ui, &l),
                 Section::Headset => self.headset_page(ui, &l),
+                Section::Startup => self.startup_page(ui, &l),
                 Section::Controller => self.controller_page(ui, &l),
                 Section::Mouse => {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         // Side by side where there is room: the mouse's
                         // settings, and its buttons.
-                        self.mouse_page(ui, &l);
+                        self.mice_page(ui, &l);
                     });
                 }
                 Section::Keyboard => self.keyboard_page(ui, &l),
@@ -6965,7 +7275,51 @@ mod tests {
         count
     }
 
-    const PAGES: [Section; 9] = [Section::Home, Section::Cooling, Section::Lighting, Section::Mouse, Section::Keyboard, Section::Camera, Section::Sound, Section::Look, Section::About];
+    #[test]
+    fn what_moves_is_drawn_thirty_times_a_second_in_use_and_ten_times_beside_a_game() {
+        for (focused, wanted) in [(true, 33u128), (false, 100)] {
+            let ctx = egui::Context::default();
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let heard = asked.clone();
+            ctx.set_request_repaint_callback(move |info| heard.lock().unwrap().push(info.delay));
+            for round in 0..4 {
+                asked.lock().unwrap().clear();
+                let input = egui::RawInput { focused, time: Some(f64::from(round) / 30.0), ..Default::default() };
+                let _ = ctx.run(input, |ctx| lively(ctx, Duration::from_millis(33)));
+            }
+            let soonest = asked.lock().unwrap().iter().min().copied().expect("the next picture was asked for");
+            assert!(soonest.as_millis().abs_diff(wanted) <= 1, "focused {focused}: asked for after {soonest:?}");
+        }
+    }
+
+    /// What one drawing of each page costs, on a real PC: laying the page
+    /// out, and turning it into triangles for the graphics card.
+    #[test]
+    #[ignore = "measures on a real PC"]
+    fn what_a_drawing_costs_on_this_pc() {
+        let ctx = egui::Context::default();
+        look::install_fonts(&ctx);
+        for section in PAGES {
+            let mut panel = panel("costs", section);
+            panel.micout = Rc::new(crate::micout::Sample::default());
+            let (mut drawing, mut turning, mut count, mut points) = (Duration::ZERO, Duration::ZERO, 0u32, 0usize);
+            for round in 0..130 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1920.0, 1010.0))), time: Some(f64::from(round) / 30.0), ..Default::default() };
+                let began = Instant::now();
+                let output = ctx.run(input, |ctx| panel.draw(ctx));
+                let drawn = Instant::now();
+                let meshes = ctx.tessellate(output.shapes, 1.0);
+                // The first ones build fonts and fade the page in.
+                if round >= 30 {
+                    (drawing, turning, count) = (drawing + (drawn - began), turning + drawn.elapsed(), count + 1);
+                    points = meshes.iter().map(|mesh| if let egui::epaint::Primitive::Mesh(mesh) = &mesh.primitive { mesh.vertices.len() } else { 0 }).sum();
+                }
+            }
+            println!("COST {section:?}: drawing {:.2} ms, triangles {:.2} ms, {points} points", drawing.as_secs_f64() * 1000.0 / f64::from(count), turning.as_secs_f64() * 1000.0 / f64::from(count));
+        }
+    }
+
+    const PAGES: [Section; 10] = [Section::Startup, Section::Home, Section::Cooling, Section::Lighting, Section::Mouse, Section::Keyboard, Section::Camera, Section::Sound, Section::Look, Section::About];
 
     #[test]
     fn the_mouse_page_lists_the_buttons_and_saves_new_jobs_to_the_mouse() {
@@ -7077,8 +7431,9 @@ mod tests {
     fn the_bar_along_the_top_names_every_page() {
         let ctx = egui::Context::default();
         look::install_fonts(&ctx);
-        let texts = drawn(&mut panel("bar", Section::Home), &ctx, (1180.0, 720.0));
-        for page in ["Breakerbox Hub", "Home", "Cooling", "Lighting", "Mouse", "Keyboard", "Look", "About"] {
+        // (With every tab there is, the name gives way to the logo in a narrower window.)
+        let texts = drawn(&mut panel("bar", Section::Home), &ctx, (1400.0, 720.0));
+        for page in ["Breakerbox Hub", "Startup", "Home", "Cooling", "Lighting", "Mouse", "Keyboard", "Look", "About"] {
             assert!(texts.iter().any(|text| text == page), "{page} isn't in the bar: {texts:?}");
         }
     }
@@ -7295,6 +7650,112 @@ mod tests {
     }
 
     #[test]
+    fn a_mouse_that_shows_no_color_can_be_tried_way_by_way() {
+        let ctx = egui::Context::default();
+        look::install_fonts(&ctx);
+        let mut panel = panel("light-test", Section::Mouse);
+        let key = "gear:046d:c08b".to_string();
+        panel.gear_sample = Some(vec![crate::desk::Gear { key: key.clone(), name: panel.mouse_now.name.clone(), kind: breakerbox_gear::Kind::Mouse, says: None, held_by: None, moves: true, can_try: true }]);
+        let has = |panel: &mut Panel, wanted: &str| drawn(panel, &ctx, (1180.0, 2200.0)).iter().any(|text| text == wanted);
+        assert!(has(&mut panel, "Color not showing?") && !has(&mut panel, "Yes"));
+        panel.light_test = Some((key.clone(), 2, Some(false)));
+        assert!(has(&mut panel, "Is the light on the mouse purple, fading in and out?") && has(&mut panel, "Test 3 of 5. Give each color about 5 seconds.") && !has(&mut panel, "Color not showing?"));
+        (panel.light_test, panel.light_tested) = (None, Some((key, None)));
+        assert!(has(&mut panel, "None of the colors showed. The results are in Copy PC details on the About page."));
+    }
+
+    #[test]
+    fn two_mice_have_a_tab_each_and_keep_their_own_buttons() {
+        let ctx = egui::Context::default();
+        look::install_fonts(&ctx);
+        let mut panel = panel("two-mice", Section::Mouse);
+        panel.gear_sample = Some(vec![crate::desk::Gear { key: crate::more_mice::M908.into(), name: "Redragon M908 Impact".into(), kind: breakerbox_gear::Kind::Mouse, says: None, held_by: None, moves: false, can_try: false }]);
+        panel.more_mice_sample = Some(mice::made_up());
+        let texts = drawn(&mut panel, &ctx, (1180.0, 1800.0));
+        let main = panel.mouse_now.name.clone();
+        assert!(texts.iter().filter(|text| **text == main).count() == 2 && texts.iter().any(|text| text == "Redragon M908 Impact") && !texts.iter().any(|text| text == "Side button 12"), "{texts:?}");
+        panel.mouse_picked = Some(mice::Which::M908);
+        for width in [820.0, 1180.0, 1900.0] {
+            let texts = drawn(&mut panel, &ctx, (width, 2400.0));
+            for wanted in ["Side button 12", "Rapid fire", "Scroll up", "DPI up", "POINTER SPEEDS", "1000 Hz", "LIGHTS", "Follows the color on the Lighting page."] {
+                assert!(texts.iter().any(|text| text == wanted), "no {wanted:?} at {width}: {texts:?}");
+            }
+            assert!(!texts.iter().any(|text| text == "Save to the mouse") && !is_marked(&texts), "{texts:?}");
+        }
+        // A change is held on the page until it is saved, and can't take the left click away.
+        let mut wanted = mice::made_up().now.unwrap();
+        wanted.buttons[17] = breakerbox_mouse::buttons::Job::Media(0xE9);
+        panel.m908_wanted = Some(wanted.clone());
+        let texts = drawn(&mut panel, &ctx, (1180.0, 2400.0));
+        assert!(["Save to the mouse", "Not saved", "Volume up"].iter().all(|wanted| texts.iter().any(|text| text == wanted)), "{texts:?}");
+        wanted.speeds[0].1 = 800;
+        panel.m908_wanted = Some(wanted.clone());
+        assert_eq!(drawn(&mut panel, &ctx, (820.0, 2400.0)).iter().filter(|text| *text == "Save to the mouse").count(), 2);
+        wanted.buttons[0] = breakerbox_mouse::buttons::Job::Nothing;
+        panel.m908_wanted = Some(wanted);
+        assert!(drawn(&mut panel, &ctx, (1180.0, 2400.0)).iter().any(|text| text == "One button has to stay Left click."));
+    }
+
+    #[test]
+    fn a_mouse_and_a_keyboard_of_another_maker_have_their_lights_on_their_own_pages() {
+        let ctx = egui::Context::default();
+        look::install_fonts(&ctx);
+        let gear = |key: &str, name: &str, kind| crate::desk::Gear { key: key.into(), name: name.into(), kind, says: None, held_by: None, moves: true, can_try: key.starts_with("gear:046d") };
+        for (section, kind) in [(Section::Mouse, breakerbox_gear::Kind::Mouse), (Section::Keyboard, breakerbox_gear::Kind::Keyboard)] {
+            let mut panel = panel("gear-lights", section);
+            panel.cooling.keyboard = None;
+            panel.gear_sample = Some(vec![gear("gear:046d:c08b", "G502 HERO Gaming Mouse", kind)]);
+            // (A mouse beside another has a tab of its own.)
+            panel.mouse_picked = Some(mice::Which::Lit("gear:046d:c08b".into()));
+            let texts = drawn(&mut panel, &ctx, (1180.0, 1800.0));
+            for wanted in ["LIGHTS", "Custom color", "Follows the color and effect on the Lighting page."] {
+                assert!(texts.iter().any(|text| text == wanted), "{section:?}: no {wanted:?}: {texts:?}");
+            }
+            // A color of its own, picked on either page, is the same one.
+            panel.cooling.lighting.each.insert("gear:046d:c08b".into(), [1, 2, 3]);
+            let texts = drawn(&mut panel, &ctx, (1180.0, 1800.0));
+            assert!(!texts.iter().any(|text| text.starts_with("Follows the color and effect")), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn the_startup_page_lists_apps_with_what_they_cost() {
+        let ctx = egui::Context::default();
+        look::install_fonts(&ctx);
+        let mut panel = panel("startup", Section::Startup);
+        let texts = drawn(&mut panel, &ctx, (1180.0, 1400.0));
+        for wanted in ["Startup apps", "Steam", "High", "7.2 s of processor time · 412 MB read and written", "0.4 % processor · 611 MB", "Discord", "Medium", "OFF", "Spotify", "Not running", "Not measured yet"] {
+            assert!(texts.iter().any(|text| text == wanted), "no {wanted:?} in {texts:?}");
+        }
+        // The heaviest start comes first, and the ones that are off come last.
+        let at = |name: &str| texts.iter().position(|text| text == name).unwrap();
+        assert!(at("Steam") < at("Discord") && at("Discord") < at("Spotify"));
+    }
+
+    #[test]
+    fn a_razer_keypad_has_a_card_on_the_keyboard_page_with_its_layouts() {
+        let ctx = egui::Context::default();
+        look::install_fonts(&ctx);
+        let mut panel = panel("keypad", Section::Keyboard);
+        assert!(!drawn(&mut panel, &ctx, (1180.0, 1600.0)).iter().any(|text| text == "Razer Tartarus keys"), "no keypad, no card");
+        let out = |scan, ctrl| crate::keypad::Out { scan, ctrl, ..Default::default() };
+        let layouts = vec![
+            crate::keypad::Layout { name: "Keymap 1".into(), keys: Default::default() },
+            crate::keypad::Layout { name: "Keymap 2".into(), keys: [(1, out(2, true)), (11, out(16, false)), (breakerbox_gear::razer_keys::UP, out(17, false))].into() },
+        ];
+        panel.keypad_sample = Some((crate::keypad::Set { on: true, layout: 1, layouts }, crate::keypad::Status::Running, true));
+        let texts = drawn(&mut panel, &ctx, (1180.0, 1600.0));
+        for wanted in ["Razer Tartarus keys", "On. Breakerbox runs the keys.", "Import from Razer Synapse 3", "Keymap 1", "Keymap 2", "01", "Ctrl + 1", "11", "Q", "Thumb pad up", "W", "20", "Space", "+  Layout", "Delete layout", "Click a key to change what it presses. Changed keys are shown in color."] {
+            assert!(texts.iter().any(|text| text == wanted), "no \"{wanted}\" in {texts:?}");
+        }
+        panel.keypad_picked = Some(1);
+        let texts = drawn(&mut panel, &ctx, (1180.0, 1600.0));
+        assert!(["01 presses", "Ctrl", "Shift", "Alt", "Reset"].iter().all(|wanted| texts.iter().any(|text| text == wanted)), "{texts:?}");
+        panel.keypad_sample.as_mut().unwrap().1 = crate::keypad::Status::Trouble("Razer's driver is in use by another program. Close Razer Synapse and stop its services first.".into());
+        assert!(drawn(&mut panel, &ctx, (1180.0, 1600.0)).iter().any(|text| text.contains("Close Razer Synapse and stop its services first.")));
+    }
+
+    #[test]
     fn a_lighting_service_stopped_from_home_stops_saying_working_once_it_is_done() {
         let ctx = egui::Context::default();
         look::install_fonts(&ctx);
@@ -7483,7 +7944,20 @@ mod tests {
         let mut panel = panel("mic-out", Section::Sound);
         // Without the driver the page says what is needed, and nothing else.
         let texts = drawn(&mut panel, &ctx, (1180.0, 1600.0));
-        assert!(texts.iter().any(|text| text == "Get usbip-win2") && !texts.iter().any(|text| text == "+  Add a sound"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Install the sound driver") && !texts.iter().any(|text| text == "+  Add a sound"), "{texts:?}");
+        // With no installer beside Breakerbox, its own page is offered; once it is in, a restart is asked for.
+        panel.drivers.known.retain(|one| one.key != "usbip");
+        assert!(drawn(&mut panel, &ctx, (1180.0, 1600.0)).iter().any(|text| text == "Get usbip-win2"));
+        panel.drivers = drivers::Drivers::made_up();
+        panel.drivers.known.iter_mut().for_each(|one| (one.there, one.can_add, one.can_remove) = (true, false, true));
+        assert!(drawn(&mut panel, &ctx, (1180.0, 1600.0)).iter().any(|text| text.contains("Restart your PC to finish")));
+        panel.drivers = drivers::Drivers::made_up();
+        // About lists the drivers: the one that is installed can be taken off, the other added.
+        panel.section = Section::About;
+        let texts = drawn(&mut panel, &ctx, (1180.0, 2600.0));
+        assert!(["Extra drivers", "PawnIO", "usbip-win2", "Uninstall", "Install"].iter().all(|wanted| texts.iter().any(|text| text == wanted)), "{texts:?}");
+        assert!(texts.iter().any(|text| text.starts_with("Installed · Processor temperature")) && texts.iter().any(|text| text.starts_with("Not installed · Microphone")));
+        panel.section = Section::Sound;
         panel.micout = Rc::new(crate::micout::Sample::default());
         let texts = drawn_tabs(&mut panel, &ctx, (1180.0, 1600.0));
         for wanted in ["Your microphone", "Microphone", "Windows' default microphone", "Windows' default output", "Your voice", "Going out", "100 %", "Mute", "Hear yourself", "Microphone effects", "Customize", "+  Add effect", "SOUND CHECK", "Voice cleanup", "Noise gate", "De-esser", "EQ", "TDR Nova", "In Discord, OBS and games, pick \"Mic out (Breakerbox)\" as the microphone.", "+  Add a sound", "Airhorn", "80 %", "All", "+ Category", "Stop"] {
@@ -7515,7 +7989,8 @@ mod tests {
         // Switched off, the channels stay to be set up, and the card says how to bring them up.
         panel.micout.change(crate::micout::Set { on: false, ..panel.micout.set() });
         let texts = drawn_tabs(&mut panel, &ctx, (1180.0, 2200.0));
-        assert!(texts.iter().any(|text| text == "Turn on your microphone to use channels.") && texts.iter().any(|text| text == "Game"), "{texts:?}");
+        // The microphone off leaves the channels as they are: each has its own switch.
+        assert!(panel.micout.set().channels_on && panel.micout.look().own_running && texts.iter().any(|text| text == "Game"), "{texts:?}");
     }
 
     #[test]
@@ -8116,10 +8591,11 @@ mod tests {
         panel.others = vec![
             Other { name: "LightingService".into(), title: "LightingService".into(), maker: "ASUS and others", running: true },
             Other { name: "Mystic_Light_Service".into(), title: "Mystic_Light_Service".into(), maker: "MSI", running: false },
+            Other { name: crate::other_lights::DYNAMIC.into(), title: "Dynamic Lighting".into(), maker: "Windows", running: true },
         ];
         for width in [820.0, 1180.0, 1900.0] {
-            let texts = drawn(&mut panel, &ctx, (width, 1500.0));
-            for wanted in ["OTHER DEVICES", "Keyboard", "OTHER LIGHTING SOFTWARE", "ASUS and others · Running", "Stop", "MSI · Stopped", "Start", "Keep these services stopped", "These can change your lights while they run."] {
+            let texts = drawn(&mut panel, &ctx, (width, 1800.0));
+            for wanted in ["OTHER DEVICES", "Keyboard", "OTHER LIGHTING SOFTWARE", "ASUS and others · Running", "Stop", "MSI · Stopped", "Start", "Windows · On", "Turn off", "Keep these stopped", "These can change your lights while they run."] {
                 assert!(texts.iter().any(|text| text == wanted), "no {wanted:?} at {width}: {texts:?}");
             }
             assert_eq!(keyboards(&texts), 2, "the tab and the switch at {width}: {texts:?}");
@@ -8128,17 +8604,17 @@ mod tests {
         }
         // With every one stopped they are a pill, until it is clicked.
         // (A window of its own each time: nothing is part-way through shrinking.)
-        panel.others[0].running = false;
+        panel.others.iter_mut().for_each(|other| other.running = false);
         let ctx = egui::Context::default();
         look::install_fonts(&ctx);
         let texts = drawn(&mut panel, &ctx, (1180.0, 1500.0));
-        assert!(texts.iter().any(|text| text == "Other lighting software  ·  Stopped") && !texts.iter().any(|text| text == "Keep these services stopped"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Other lighting software  ·  Stopped") && !texts.iter().any(|text| text == "Keep these stopped"), "{texts:?}");
         assert!(!is_marked(&texts), "{texts:?}");
         panel.others_open = true;
         let ctx = egui::Context::default();
         look::install_fonts(&ctx);
         let texts = drawn(&mut panel, &ctx, (1180.0, 1500.0));
-        for wanted in ["OTHER LIGHTING SOFTWARE", "Keep these services stopped", "Minimize"] {
+        for wanted in ["OTHER LIGHTING SOFTWARE", "Keep these stopped", "Minimize"] {
             assert!(texts.iter().any(|text| text == wanted), "no {wanted:?}: {texts:?}");
         }
         assert!(!is_marked(&texts), "{texts:?}");

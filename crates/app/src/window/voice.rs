@@ -62,7 +62,7 @@ pub(super) fn show_channel(ctx: &egui::Context, l: &Look, name: &str, effects: &
             None => chain(ui, l, effects, live, open),
         }
         if live.running {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            super::lively(ui.ctx(), std::time::Duration::from_millis(33));
         }
     });
     close || modal.should_close()
@@ -289,7 +289,7 @@ fn sound_check(ui: &mut egui::Ui, l: &Look, now: &Now, checks: &mut Vec<Check>) 
     };
     ui.label(RichText::new(says).color(l.dim));
     if now.check_recording || now.check_playing || now.running {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        super::lively(ui.ctx(), std::time::Duration::from_millis(33));
     }
 }
 

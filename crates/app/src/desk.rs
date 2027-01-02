@@ -30,6 +30,8 @@ pub struct Gear {
     pub held_by: Option<&'static str>,
     /// It can follow a moving effect; one that can't gets the steady color.
     pub moves: bool,
+    /// There are other ways to light it, to be tried where its colors aren't seen.
+    pub can_try: bool,
 }
 
 struct Wanted {
@@ -103,6 +105,7 @@ pub fn holder(key: &str, running: &[String]) -> Option<&'static str> {
         Some("1532") => &[("razer synapse", "Razer Synapse"), ("razerappengine", "Razer Synapse"), ("razer central", "Razer Synapse")],
         Some("046d") => &[("lghub_agent", "G HUB")],
         Some("1b1c") => &[("icue", "iCUE")],
+        Some("3142") => &[("fifine", "fifine Genie")],
         Some("0cf2") => &[("l-connect", "L-Connect")],
         Some("1038") => &[("steelseriesgg", "SteelSeries GG"), ("steelseriesengine", "SteelSeries GG")],
         Some("054c") => &[("ds4windows", "DS4Windows")],
@@ -161,12 +164,77 @@ struct Held {
     at: Option<Instant>,
     /// A device that didn't take a look is left be until the next look around.
     trouble: Option<String>,
+    /// Times in all it hasn't taken a look.
+    failed: u32,
+    /// It was unplugged while Breakerbox had it open: that way in is dead, even once it is back.
+    gone: bool,
+}
+
+/// What a device that was unplugged says.
+const GONE: &str = "Gone";
+
+/// The file with the way each device is lit, where the usual one wasn't seen.
+const WAYS: &str = "light-ways.json";
+
+/// A Logitech device's product number, from what it goes by.
+fn product(key: &str) -> Option<u16> {
+    u16::from_str_radix(key.strip_prefix("gear:046d:")?, 16).ok()
+}
+
+fn ways() -> std::collections::BTreeMap<String, usize> {
+    std::fs::read_to_string(breakerbox_core::settings_dir().join(WAYS)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// Tries one of the ways to light a device, in that way's own color; `None` ends that.
+pub fn try_way(key: &str, way: Option<usize>) {
+    if let Some(pid) = product(key) {
+        crate::log::say("lights", &format!("{key}: {}", way.map_or_else(|| "the test is over".to_string(), |way| format!("trying way {}", way + 1))));
+        breakerbox_gear::logitech::try_way(pid, way);
+        wake();
+    }
+}
+
+/// The page with the test is still open.
+pub fn still_trying(key: &str, way: usize) {
+    if let Some(pid) = product(key) {
+        breakerbox_gear::logitech::try_way(pid, Some(way));
+    }
+}
+
+/// The user saw this one: it is used from now on.
+pub fn use_way(key: &str, way: usize) {
+    let Some(pid) = product(key) else { return };
+    crate::log::say("lights", &format!("{key}: way {} was seen, and is used from now on", way + 1));
+    breakerbox_gear::logitech::use_way(pid, way);
+    try_way(key, None);
+    let mut all = ways();
+    all.insert(key.to_string(), way);
+    if let Ok(text) = serde_json::to_string_pretty(&all)
+        && let Err(why) = breakerbox_core::write_whole(&breakerbox_core::settings_dir().join(WAYS), text.as_bytes())
+    {
+        crate::log::say("lights", &format!("{WAYS} couldn't be written: {why}"));
+    }
+}
+
+/// Has the lights looked at now.
+fn wake() {
+    if let Some(desk) = DESK.get() {
+        let _wanted = held(&desk.wanted);
+        desk.changed.notify_all();
+    }
 }
 
 /// Starts looking for gear. `pretend` puts one of each family there, for pictures.
 pub fn start(pretend: bool) {
     if DESK.set(Desk::default()).is_err() {
         return;
+    }
+    if !pretend {
+        for (key, way) in ways() {
+            if let Some(pid) = product(&key) {
+                breakerbox_gear::logitech::use_way(pid, way);
+            }
+        }
     }
     let _ = std::thread::Builder::new().name("desk lights".into()).spawn(move || {
         let Some(desk) = DESK.get() else { return };
@@ -175,7 +243,7 @@ pub fn start(pretend: bool) {
         let mut looked: Option<Instant> = None;
         let mut running: Vec<String> = Vec::new();
         if pretend {
-            held_gear = breakerbox_gear::pretend::one_of_each().into_iter().map(|(key, lit)| Held { key: format!("gear:{key}"), lit, shown: None, at: None, trouble: None }).collect();
+            held_gear = breakerbox_gear::pretend::one_of_each().into_iter().map(|(key, lit)| Held { key: format!("gear:{key}"), lit, shown: None, at: None, trouble: None, failed: 0, gone: false }).collect();
         }
         loop {
             if desk.ending.load(std::sync::atomic::Ordering::Relaxed) {
@@ -220,7 +288,7 @@ pub fn start(pretend: bool) {
             let now: Vec<Gear> = held_gear
                 .iter()
                 .map(|one| (one, holder(&one.key, &running)))
-                .map(|(one, held_by)| Gear { key: one.key.clone(), name: one.lit.name().to_string(), kind: one.lit.kind(), moves: one.lit.moves(), held_by, says: held_by.map(|app| format!("Paused while {app} is running.")).or_else(|| one.trouble.clone()) })
+                .map(|(one, held_by)| Gear { key: one.key.clone(), name: one.lit.name().to_string(), kind: one.lit.kind(), moves: one.lit.moves(), can_try: one.lit.can_try(), held_by, says: held_by.map(|app| format!("Paused while {app} is running.")).or_else(|| one.trouble.clone()).or_else(|| one.lit.needs().map(str::to_string)) })
                 .collect();
             let mut listed = held(&desk.gear);
             if *listed != now {
@@ -275,9 +343,15 @@ fn drop_and_show(gear: &mut [Held], looks: Vec<Turn>, moving: bool, sooner: &mut
         match done {
             Ok(()) => one.shown = Some(look),
             Err(why) => {
-                crate::log::say("lights", &format!("{} ({}) isn't taking colors: {why}", one.lit.name(), one.key));
+                // (Every few seconds for as long as it lasts: the first few say it all.)
+                one.failed += 1;
+                if one.failed <= 3 || one.failed.is_multiple_of(50) {
+                    crate::log::say("lights", &format!("{} ({}) isn't taking colors ({} times): {why}", one.lit.name(), one.key, one.failed));
+                }
+                let why = why.split(" (").next().unwrap_or_default();
                 one.shown = None;
-                one.trouble = Some(format!("This device isn't taking colors: {why}."));
+                one.trouble = Some(if why.contains(GONE) { "The connection to this device was lost. Breakerbox is trying again.".to_string() } else { format!("This device isn't taking colors: {why}.") });
+                one.gone = why.contains(GONE);
             }
         }
     }
@@ -306,7 +380,7 @@ fn find(gear: &mut Vec<Held>, refused: &mut Vec<String>, running: &mut Vec<Strin
     crate::log::devices(plugged.into_iter());
     note_mics();
     let key = |found: &breakerbox_gear::Found| format!("gear:{:04x}:{:04x}", found.vid, found.pid);
-    gear.retain(|one| !one.key.starts_with("gear:") || here.iter().any(|found| key(found) == one.key));
+    gear.retain(|one| !one.key.starts_with("gear:") || (!one.gone && here.iter().any(|found| key(found) == one.key)));
     elsewhere(gear);
     // One that can't be lit isn't asked again until it is plugged in anew.
     refused.retain(|path| here.iter().any(|found| &found.path == path));
@@ -333,11 +407,20 @@ fn find(gear: &mut Vec<Held>, refused: &mut Vec<String>, running: &mut Vec<Strin
         match breakerbox_gear::open(found) {
             Ok(lit) => {
                 crate::log::say("lights", &format!("lighting {} ({key}), {} lights", lit.name(), lit.spots().len()));
-                gear.push(Held { key, lit, shown: None, at: None, trouble: None })
+                gear.push(Held { key, lit, shown: None, at: None, trouble: None, failed: 0, gone: false })
             }
             Err(why) => {
-                // A wireless one that is asleep or off is asked again.
-                if !why.contains("NotThere") {
+                // A wireless one that is asleep or off is asked again, and so is
+                // one that was busy with something else.
+                if why.starts_with("NoAnswer") {
+                    static TIMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    let times = TIMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if times < 3 || times.is_multiple_of(50) {
+                        crate::log::say("lights", &format!("{key}: {why}"));
+                    }
+                }
+                let why = why.split(" (").next().unwrap_or_default().to_string();
+                if !why.contains("NotThere") && !why.starts_with("NoAnswer") {
                     refused.push(found.path.clone());
                 }
                 crate::log::stands(&format!("lights {key}"), &format!("not lit: {why}"));
@@ -373,14 +456,14 @@ fn elsewhere(gear: &mut Vec<Held>) {
             && let Some(lit) = crate::netlights::open(&key)
         {
             crate::log::say("lights", &format!("lighting {} ({}), {} lights", lit.name(), key.split(':').take(2).collect::<Vec<_>>().join(":"), lit.spots().len()));
-            gear.push(Held { key, lit, shown: None, at: None, trouble: None });
+            gear.push(Held { key, lit, shown: None, at: None, trouble: None, failed: 0, gone: false });
         }
     }
     gear.retain(|one| one.key != LIGHTS_KEY || (one.trouble.is_none() && crate::nzxtfans::lights_here()));
     if !gear.iter().any(|one| one.key == LIGHTS_KEY)
         && let Some(lit) = crate::nzxtfans::lights()
     {
-        gear.push(Held { key: LIGHTS_KEY.to_string(), lit, shown: None, at: None, trouble: None });
+        gear.push(Held { key: LIGHTS_KEY.to_string(), lit, shown: None, at: None, trouble: None, failed: 0, gone: false });
     }
 }
 
@@ -413,6 +496,11 @@ mod tests {
         assert_eq!(colors(&wanted(rainbow), "gear:a", &spots, 1.0, false, false), [[100, 50, 0]; 2]);
         let made = LightLayer { colors: vec![(0, [0, 200, 0, 255])], brightness: 100, millis: 1000, own: Some(OwnEffect { path: OwnPath::Across, ..OwnEffect::default() }), ..LightLayer::default() };
         assert_eq!(colors(&wanted(Lighting { own: Some(made), ..plain }), "gear:a", &spots, 1.0, false, false), [[0, 100, 0]; 2]);
+    }
+
+    #[test]
+    fn only_logitech_has_ways_to_try() {
+        assert_eq!((product("gear:046d:c08b"), product("gear:04d9:fc4d"), product("net:hue")), (Some(0xC08B), None, None));
     }
 
     #[test]

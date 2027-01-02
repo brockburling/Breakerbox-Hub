@@ -214,14 +214,14 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-amd"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "breakerbox-app"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "ab_glyph",
  "breakerbox-amd",
@@ -247,6 +247,7 @@ dependencies = [
  "breakerbox-vst3",
  "eframe",
  "epaint_default_fonts",
+ "miniz_oxide 0.8.9",
  "png",
  "serde",
  "serde_json",
@@ -261,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-audio"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-core",
  "breakerbox-devices",
@@ -277,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-board"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-hid",
  "breakerbox-link",
@@ -285,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-camera"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-core",
  "breakerbox-devices",
@@ -295,14 +296,14 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-cooling"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-link",
 ]
 
 [[package]]
 name = "breakerbox-core"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -310,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-devices"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-core",
  "windows-sys 0.101.0",
@@ -318,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-gear"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-hid",
  "breakerbox-link",
@@ -330,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-hid"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-cooling",
  "breakerbox-core",
@@ -341,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-install"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-core",
  "serde",
@@ -353,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-keyboard"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-core",
  "breakerbox-devices",
@@ -363,11 +364,11 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-link"
-version = "1.6.3"
+version = "1.11.1"
 
 [[package]]
 name = "breakerbox-look"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "egui",
  "png",
@@ -377,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-memory"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-core",
  "breakerbox-devices",
@@ -386,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-mouse"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-core",
  "breakerbox-devices",
@@ -396,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-node"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-core",
  "breakerbox-devices",
@@ -406,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-nvidia"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-core",
  "breakerbox-devices",
@@ -415,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-sensors"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-core",
  "nvml-wrapper",
@@ -424,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-setup"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "breakerbox-install",
  "breakerbox-look",
@@ -435,11 +436,11 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-usbsound"
-version = "1.6.3"
+version = "1.11.1"
 
 [[package]]
 name = "breakerbox-vcam"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "windows",
  "windows-core",
@@ -447,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "breakerbox-vst3"
-version = "1.6.3"
+version = "1.11.1"
 dependencies = [
  "windows-sys 0.101.0",
 ]

@@ -168,11 +168,8 @@ impl Panel {
                             heading(ui, "Microphone and channels");
                             let (now, mut set) = (self.micout.look(), self.micout.set());
                             if !now.usbip {
-                                says(ui, "Add effects to your microphone, and get separate volumes for your game, voice chat and music. This needs usbip-win2, a free, open-source driver. Open Breakerbox Setup again to add it, or get it from its own page.");
+                                says(ui, "Add effects to your microphone, and get separate volumes for your game, voice chat and music. This needs usbip-win2, a free, open-source driver, which you can install on the Sound page.");
                                 ui.horizontal(|ui| {
-                                    if ui.button("Get usbip-win2").clicked() {
-                                        crate::platform::open_link(crate::micout::USBIP_SITE);
-                                    }
                                     next = primary(ui, l, "Next").clicked();
                                 });
                             } else if set.on {
@@ -182,7 +179,7 @@ impl Panel {
                                 says(ui, "Turn on microphone effects, and separate volumes for your game, voice chat and music? Then pick \"Mic out (Breakerbox)\" as the microphone in Discord, OBS and games.");
                                 ui.horizontal(|ui| {
                                     if primary(ui, l, "Yes, turn them on").clicked() {
-                                        (set.on, set.own_devices) = (true, true);
+                                        (set.on, set.channels_on) = (true, true);
                                         if set.channels.is_empty() {
                                             set.channels = ["Game", "Discord", "Music"].iter().enumerate().map(|(place, name)| crate::micout::Channel { color: place as u8, ..crate::micout::Channel::new(name) }).collect();
                                         }

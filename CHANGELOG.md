@@ -1,5 +1,100 @@
 Breakerbox Hub changes
 
+1.11.1 (2027-01-01)
+
+- For a Logitech mouse that takes colors without showing them (seen on a G502 HERO): "Color not showing?" on the Mouse page tries five ways to light the mouse, each in a color of its own. The one you see is used from then on.
+- Fixed: a device unplugged and plugged back in could stay unlit until Breakerbox was restarted.
+- Fixed: "+ Profile" on the Mouse page was squeezed into a tall, narrow button with five profiles.
+- The log says what each light zone of a Logitech mouse is set to and what color it shows.
+
+1.11.0 (2027-01-01)
+
+- The Mouse page has a tab for every mouse plugged in, each with its own settings and its own lights.
+- Redragon M908 Impact: what each of its buttons does (the twelve at the side too), its five pointer speeds, report rate and profile. They are saved in the mouse itself, for each of its five profiles. Each change is read back, and what was there before is put back if the mouse didn't keep it.
+- Redragon M908 Impact: a color now goes to the profile the mouse is on, not always to the first. The mouse's memory is written only when its color or profile changes.
+
+1.10.5 (2027-01-01)
+
+- Logitech mice: Breakerbox asks a mouse one thing at a time, waits longer for an answer among the mouse's own reports, and asks again when an answer is lost. Lights that gave no answer at the start are tried again every few seconds; before, only after plugging the mouse in again.
+- The log says what a mouse was asked and what came back when there was no answer, and how the mouse's on-board memory and buttons stand.
+
+1.10.4 (2027-01-01)
+
+- A Logitech mouse running on its own on-board memory takes colors without showing them. The Lighting and Mouse pages now say so, and what to do: turn off "On-board memory" on the Mouse page.
+- Fixed: a Logitech device's lights could stop with "NoAnswer", most of all with on-board memory off: answers were lost among the mouse's own reports. Answers no longer get mixed up between the Mouse page and the lights, and Breakerbox asks for the lights again after any trouble.
+- Fixed: on a G502 HERO, buttons for DPI, wheel tilt and profiles read "Something else". Breakerbox knows them now, and they work with on-board memory off.
+- The profile a mouse is using is always in the list of its profiles.
+
+1.10.3 (2027-01-01)
+
+- New: Windows' own Dynamic Lighting can be turned off (and on again) in Breakerbox, under "Other lighting software" on the Lighting page. Dynamic Lighting can paint over the colors you pick here. "Keep these stopped" keeps it off as well.
+- The Mouse page has the mouse's lights, and the Keyboard page those of other makers' keyboards: they follow the Lighting page, and "Custom color" gives one a color of its own. The choice is the same one as on the Lighting page.
+- Logitech mice and headsets lit by zone follow moving effects too, not only a steady color.
+- Logitech mice and headsets lit by zone: Breakerbox looks every few seconds whether something else has changed the color, and sets the color again if so. The log says when that happens, and what the device says about its lights.
+
+1.10.2 (2027-01-01)
+
+- Fixed: a Logitech mouse plugged in by its cable (the G502 HERO, for one) was offered on the Lighting page and didn't change color. Breakerbox was talking to the stand-in Logitech's service puts up for Windows, not to the mouse. Breakerbox now talks to the mouse itself, and tells the mouse that the PC has its lights. The same goes for other Logitech devices lit this way.
+- Breakerbox keeps more sound in hand from half a busy processor on, not only from a nearly full one: sound skipped there too. Until the processor has been calm for two minutes, this adds some hundredths of a second of delay.
+
+1.10.1 (2027-01-01)
+
+- Fixed: with the microphone and channels switched off, the "Add app" list stood still, so apps opened since then were missing from it.
+
+1.10.0 (2027-01-01)
+
+- New: a Startup page. It lists the apps Windows starts when you sign in, with a switch for each, the same as the ones in Task Manager. Turning an app off only stops it from starting by itself.
+- Each startup app shows what it costs: how heavy its first minute was (processor time, and how much it read and wrote), and how much of the processor and memory it uses right now and on average. Helpers an app starts are counted with it. Games started from a launcher aren't.
+- The startup numbers are measured when Breakerbox starts with Windows, so they appear after the next restart. No other program is opened or touched to measure it.
+- Your microphone and your channels have a switch each on the Sound page. Turning one off leaves the other alone. Changing your microphone no longer interrupts what you hear.
+- Sound holds up better while the processor is full: Breakerbox keeps more sound in hand as soon as the processor fills up, not only after a skip, and catches up after a hold-up. This adds a few hundredths of a second of delay until the processor has been calmer for a while.
+- Breakerbox's window, fans and lights go ahead of ordinary programs, so the window stays usable while a game or a build takes the whole processor.
+- Fixed: when your real microphone dropped out for a moment, Breakerbox could take its own microphone and channels out of Windows too. Discord then went to the default microphone, and Breakerbox couldn't be picked again for up to a minute. Breakerbox's devices now stay for as long as they are switched on, your channels keep playing, and the real microphone is tried again within a second.
+- Fixed: removing one channel could in some cases unplug all of Breakerbox's sound devices for a moment.
+- A microphone that stops sending sound without saying so is noticed and opened again. A sound device Windows has lost is added back.
+- The log says when the microphone was muted or switched on or off, and from where: the window, a shortcut, a controller, a profile or undo. Sound skips are written down with how busy the processor was.
+
+1.9.1 (2027-01-01)
+
+- New: the ring of lights on a fifine AM8 Pro microphone, on the Lighting page with everything else. All twelve lights, moving effects too. Only the lights: Breakerbox sends the microphone nothing that could change its mute, volume or sound. The ring gets its own pattern back when Breakerbox closes. Close fifine Genie first. Not tried on a real one by Breakerbox yet.
+- The "Add app" list on a sound channel says what to do when an app is missing: open the app first, or type its name.
+
+1.9.0 (2026-12-31)
+
+- Razer Tartarus keys can be changed by hand. The card on the Keyboard page shows every key as it sits on the keypad. Click one and pick what the key presses, with Ctrl, Shift or Alt if you like. Layouts can be added, renamed and deleted, so Razer Synapse is no longer needed to set the keys up (its driver still is).
+- Keypad layouts are part of settings backups.
+- On a real Tartarus V2, Breakerbox now takes over from Razer Synapse's leftovers and hears the keypad.
+
+1.8.2 (2026-12-31)
+
+- The open window uses far less of the processor on pages where something moves (the Sound page with your microphone on, moving light effects, fans). Those pages were drawn 60 times a second where 30 was meant. Now 30, and 10 while you are working or playing in another window.
+- The log says how many times the window was drawn and how long that took.
+
+1.8.1 (2026-12-31)
+
+- Razer Tartarus keys, after a first try on a real keypad: Razer Synapse leaves its own keys in Razer's driver when it is closed, and Breakerbox took that for Synapse still running. Those leftovers are now cleared before Breakerbox takes the keys. A keypad that is busy for a moment is asked again instead of given up on, and a failure that isn't "Synapse is running" turns the switch off instead of trying every two seconds.
+
+1.8.0 (2026-12-31)
+
+- New: a Razer Tartarus V2's keys can be given other jobs, on the Keyboard page. Breakerbox takes the keys through the driver Razer Synapse installed, with Synapse closed, and presses what you chose instead. Layouts can be read in from a profile exported from Razer Synapse 3: keys, keys with Ctrl, Shift or Alt, and the thumb pad. The wheel, macros and HyperShift aren't brought over. Not tried on a real keypad yet: if anything about the driver isn't as expected, Breakerbox hands the keys back and says why.
+- The window no longer stalls while Windows is slow to answer about devices and services. On a PC with many devices a single drawing could take up to two seconds, and the window's own thread used more of the processor than the lights did.
+- Less work for the part that sends programs to sound channels: Windows' list of sound devices is asked for once a round, and the volume you listen at is read three times a second when the window isn't showing the slider.
+- The log says which page was open when drawing the window took too long.
+
+1.7.0 (2026-12-31)
+
+- New: About lists the extra drivers on your PC (PawnIO, usbip-win2, and Razer's own if Razer Synapse put them there), with a button to uninstall each one Breakerbox can remove.
+- The sound driver (usbip-win2) is no longer part of Setup's choices. The Sound page offers to install it the first time you want your microphone there, so a PC that never uses Breakerbox's sound never gets the driver.
+- Setup leaves each driver's own installer beside Breakerbox, so a driver can be added later without running Setup again. Before one is run, Breakerbox checks that it is still signed by its maker and unchanged.
+
+1.6.4 (2026-12-31)
+
+- The card for other makers' lighting services now says, before you stop Razer's or Logitech's, that stopping one also stops the key bindings and macros set up in that maker's app.
+- A Razer keypad's card on Home says "Keypad · Lighting only".
+- The log and "Copy PC details" say how much memory and processor time Breakerbox itself has used, and which of its parts did the work, to find what can be made lighter.
+- Small wording fixes in the window for lights on your home network.
+- Building a release takes far less time (for anyone building Breakerbox themselves).
+
 1.6.3 (2026-12-31)
 
 - Fixed: stopping or starting another maker's lighting service from Home left the card saying "Working…" for good, with its buttons grayed out, until you opened the Lighting page.

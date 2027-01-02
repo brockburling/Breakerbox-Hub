@@ -6,6 +6,10 @@ pub trait Channel {
     /// The next report from the device, or `None` when none comes in
     /// time.
     fn receive(&mut self) -> Result<Option<Vec<u8>>, String>;
+    /// Lets go of every report that has come in so far. Each program and
+    /// each part of one is given every report the device sends, so what
+    /// waits here before a question is asked is never its answer.
+    fn clear(&mut self) {}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,20 +25,40 @@ pub enum Error {
 
 /// Breakerbox's mark on its requests, so its answers can be told from
 /// those meant for another program.
-/// Each running copy has a mark of its own (1 to 15): two with the same
-/// one would take each other's answers for their own.
+/// Each device opened has a mark of its own (1 to 15), in each running
+/// copy: two with the same one take each other's answers for their own
+/// (the page's questions and the lights', on one mouse).
 fn mark() -> u8 {
-    if cfg!(test) { 0x0B } else { (std::process::id() / 4 % 15) as u8 + 1 }
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    if cfg!(test) { 0x0B } else { ((std::process::id() / 4).wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % 15) as u8 + 1 }
 }
-/// How many reports that aren't the answer are let pass before giving
-/// up: a moving mouse sends plenty of its own.
-const PATIENCE: usize = 24;
+/// How long reports that aren't the answer are let pass before giving
+/// up: a mouse in use sends plenty of its own. And the most of them, for
+/// a device that never stops.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(600);
+const MOST: usize = 4000;
+
+/// One question at a time, whoever in Breakerbox asks: a small device
+/// has room for one, and can drop a second that comes before its answer.
+static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+thread_local! {
+    /// The last question on this thread that had no answer: what was asked, and what came instead.
+    static MISSED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// For the log: the last question this thread got no answer to.
+pub fn missed() -> String {
+    MISSED.with(|missed| missed.borrow().clone())
+}
 
 /// One device: `index` is 0xFF for a device plugged in itself, or 1 to 6
 /// for one behind a receiver.
 pub struct Device<C: Channel> {
     channel: C,
     index: u8,
+    mark: u8,
 }
 
 /// The numbers of the features Breakerbox uses.
@@ -56,7 +80,7 @@ pub mod feature {
 
 impl<C: Channel> Device<C> {
     pub fn new(channel: C, index: u8) -> Device<C> {
-        Device { channel, index }
+        Device { channel, index, mark: mark() }
     }
 
     /// The channel, back again.
@@ -68,12 +92,20 @@ impl<C: Channel> Device<C> {
     /// sixteen bytes of its answer.
     pub fn ask(&mut self, place: u8, function: u8, bytes: &[u8]) -> Result<[u8; 16], Error> {
         let mut report = [0u8; 20];
-        report[..4].copy_from_slice(&[0x11, self.index, place, (function << 4) | mark()]);
+        report[..4].copy_from_slice(&[0x11, self.index, place, (function << 4) | self.mark]);
         let fits = bytes.len().min(16);
         report[4..4 + fits].copy_from_slice(&bytes[..fits]);
+        let _alone = ASKING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.channel.clear();
         self.channel.send(&report).map_err(Error::Channel)?;
-        for _ in 0..PATIENCE {
-            let Some(answer) = self.channel.receive().map_err(Error::Channel)? else { return Err(Error::NoAnswer) };
+        let began = std::time::Instant::now();
+        let (mut others, mut first) = (0usize, Vec::<String>::new());
+        while others < MOST && began.elapsed() < PATIENCE {
+            let Some(answer) = self.channel.receive().map_err(Error::Channel)? else { break };
+            others += 1;
+            if first.len() < 5 {
+                first.push(answer.iter().take(6).map(|byte| format!("{byte:02x}")).collect());
+            }
             if answer.len() < 7 || answer[1] != self.index {
                 continue;
             }
@@ -91,6 +123,8 @@ impl<C: Channel> Device<C> {
                 return Ok(out);
             }
         }
+        let said = format!("asked {:02x} {:02x} {:02x}, {others} other reports in {} ms: {}", report[1], report[2], report[3], began.elapsed().as_millis(), first.join(" "));
+        MISSED.with(|missed| *missed.borrow_mut() = said);
         Err(Error::NoAnswer)
     }
 

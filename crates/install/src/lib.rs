@@ -13,7 +13,7 @@ mod places;
 mod registry;
 mod remove;
 mod setup;
-mod shortcut;
+pub mod shortcut;
 
 pub use elevate::{can_write_in, is_elevated, run_elevated, start_elevated};
 pub use manifest::{MANIFEST_FILE, Manifest};
@@ -21,7 +21,7 @@ pub use places::{OLD_UNINSTALL_KEY, Places, RUN_KEY, Scope, UNINSTALL_KEY, commo
 pub use registry::{Hive, Key};
 pub use remove::{replace_old_install, uninstall};
 pub use setup::{APP_FILE, OLD_APP_FILE, PAWNIO_LICENSE_FILE, PAWNIO_SETUP_FILE, Payload, UNINSTALL_FILE, USBIP_LICENSE_FILE, USBIP_SETUP_FILE, install, stop_running};
-pub use drivers::{pawnio_is_there, usbip_is_there};
+pub use drivers::{Extra, PAWNIO_ARGUMENTS, USBIP_ARGUMENTS, add_extra, extras, pawnio_is_there, remove_extra, signed, usbip_is_there};
 pub use shortcut::{create as create_shortcut, pick_folder, target as shortcut_target};
 
 /// What went wrong, in words for the person installing.

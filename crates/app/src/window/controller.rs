@@ -19,7 +19,7 @@ impl Panel {
         watch();
         // Buttons light up as they are pressed.
         if ui.input(|input| input.focused) {
-            ui.ctx().request_repaint_after(Duration::from_millis(50));
+            super::lively(ui.ctx(), Duration::from_millis(50));
         }
         let set = self.micout.set();
         let names = Names { channels: set.channels.iter().map(|channel| channel.name.clone()).collect(), clips: set.clips.iter().map(|clip| clip.name.clone()).collect(), scenes: self.scenes.all.iter().map(|scene| scene.name.clone()).collect(), profiles: self.profiles.all.all.iter().map(|profile| profile.name.clone()).collect() };

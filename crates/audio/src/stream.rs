@@ -129,7 +129,33 @@ const CALM: u32 = 1500;
 /// Settling in: running dry in the first second isn't counted.
 const SETTLING: u64 = 100;
 
+/// What is kept waiting while the processor is full.
+const CUSHION_BRACED: u32 = 1440;
+/// Whether the processor is full right now, so more sound is kept in hand everywhere.
+static BRACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says that the processor is full, or that it no longer is.
+pub fn brace(on: bool) {
+    BRACED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn braced() -> bool {
+    BRACED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Steady {
+    /// While the processor is full (`braced`), more is kept in hand
+    /// before anything has run dry: each stretch of `frames` is drawn
+    /// out by less than a hundredth until there is enough.
+    pub fn next_braced(&mut self, waiting: u32, holds: u32, frames: usize, braced: bool) -> (usize, isize) {
+        let wanted = CUSHION_BRACED.min(holds / 3);
+        if braced && self.cushion < wanted {
+            (self.cushion, self.calm) = (wanted, 0);
+        }
+        let (silent, by) = self.next(waiting, holds);
+        if braced && silent == 0 && waiting < self.cushion { (0, by.max((frames / 128).max(1) as isize)) } else { (silent, by) }
+    }
+
     /// What to do with the next stretch, going by how much is waiting in
     /// a device that holds `holds`: how many silent frames go in front of
     /// it, and how many frames it is made longer (or shorter) by.
@@ -293,7 +319,7 @@ impl Render {
         if sound.len() < 2 {
             return Ok(0);
         }
-        let (silent, by) = self.steady.next(self.waiting()?, self.holds);
+        let (silent, by) = self.steady.next_braced(self.waiting()?, self.holds, sound.len() / 2, braced());
         let mut fitted = std::mem::take(&mut self.fitted);
         fitted.clear();
         fitted.resize(silent * 2, 0.0);
@@ -427,6 +453,20 @@ impl Drop for AppCapture {
 #[cfg(test)]
 mod tests {
     use super::{CALM, CUSHION, CUSHION_MOST, Kind, Steady, stretched};
+
+    #[test]
+    fn a_full_processor_has_more_kept_in_hand_before_anything_ran_dry() {
+        let mut steady = Steady::default();
+        // Ten milliseconds in, ten out, starting with the usual little in hand.
+        let mut waiting = 480i64;
+        for _ in 0..500 {
+            let (silent, by) = steady.next_braced(waiting as u32, 9600, 480, true);
+            waiting += silent as i64 + by as i64;
+        }
+        assert!(waiting >= 1440 && steady.ran_dry == 0, "{waiting}");
+        // Calm again: nothing is added, and it stays steady.
+        assert_eq!(steady.next_braced(1440, 9600, 480, false), (0, 0));
+    }
 
     #[test]
     fn a_stretch_is_made_a_frame_longer_or_shorter_without_a_jump() {

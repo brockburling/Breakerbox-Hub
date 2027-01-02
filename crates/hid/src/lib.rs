@@ -9,7 +9,7 @@
 mod windows;
 
 #[cfg(windows)]
-pub use windows::{Buttons, HidDevice, Listed, camera_plugged, find, find_all, list, xbox, xbox_battery};
+pub use windows::{Buttons, Door, HidDevice, Listed, camera_plugged, doors, find, find_all, list, xbox, xbox_battery};
 
 /// Whether a device path from Windows' list is the HID device of this
 /// maker and product, on this one of the product's USB interfaces.

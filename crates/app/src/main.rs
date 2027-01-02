@@ -27,6 +27,8 @@ mod profiles;
 mod remaps;
 mod scenes;
 mod screenlight;
+mod startup;
+mod keypad;
 #[cfg(all(test, windows))]
 mod whose_key;
 mod platform;
@@ -43,6 +45,7 @@ mod mat;
 mod micout;
 mod memory;
 mod mishaps;
+mod more_mice;
 mod mouse;
 mod netlights;
 mod notices;
@@ -103,6 +106,16 @@ fn run() {
             _ => Err(std::io::Error::other("stop or start?")),
         };
         std::process::exit(if done.is_ok() { 0 } else { 1 });
+    }
+    // `--startup-app on|off "run|Name"`: started by Breakerbox itself with
+    // Windows' permission, to let an app that is there for everyone on
+    // this PC start with Windows or not. Only one Windows lists is touched.
+    if let Some(at) = arguments.iter().position(|arg| arg == "--startup-app") {
+        let done = match (arguments.get(at + 1).map(String::as_str), arguments.get(at + 2)) {
+            (Some(on @ ("on" | "off")), Some(which)) => startup::act(on == "on", which).is_ok(),
+            _ => false,
+        };
+        std::process::exit(if done { 0 } else { 1 });
     }
     // `--close-vendor "OpenRGB"`: started by Breakerbox itself with Windows'
     // permission, to close a maker's app and stop the services it leaves
@@ -212,6 +225,7 @@ fn run() {
     if !test_run {
         platform::restart_after_a_crash();
         platform::never_slowed_down();
+        platform::ahead_of_others();
         backup::start(breakerbox_core::settings_dir());
         changes::start(breakerbox_core::settings_dir());
         let profiles = profiles::Profiles::load(&breakerbox_core::settings_dir());
@@ -258,6 +272,9 @@ fn run() {
     // Other makers' lit gear; for a film, pretend ones.
     if !test_run {
         netlights::start(breakerbox_core::settings_dir());
+        more_mice::start();
+        keypad::start(breakerbox_core::settings_dir());
+        startup::start(breakerbox_core::settings_dir());
         desk::start(false);
         headset::start(breakerbox_core::settings_dir());
         pads::start(engine.clone(), breakerbox_core::settings_dir());
@@ -315,6 +332,8 @@ fn run() {
     if !test_run {
         guard::end(&breakerbox_core::settings_dir());
     }
+    // A keypad's keys go back to the keypad before its lights are let go of.
+    keypad::end();
     desk::end();
     pads::end();
     // Programs playing into a channel get their usual output back, and

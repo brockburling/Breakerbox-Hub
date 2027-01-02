@@ -10,7 +10,7 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
 };
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-    GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_VALUE_CAPS, HidD_FlushQueue, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature,
+    GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_VALUE_CAPS, HidD_FlushQueue, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetInputReport,
     HidD_GetManufacturerString, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_Feature, HidP_GetCaps, HidP_GetSpecificValueCaps, HidP_GetUsageValue, HidP_GetUsages, HidP_GetValueCaps, HidP_Input, HidP_MaxUsageListLength,
 };
 use windows_sys::Win32::Foundation::{
@@ -332,6 +332,14 @@ impl HidDevice {
         if unsafe { HidD_GetFeature(self.device, report.as_mut_ptr().cast(), report.len() as u32) } == 0 { Err(last_error("read from the device")) } else { Ok(report) }
     }
 
+    /// Asks for what the device last said as report `number`, instead of waiting for it to speak.
+    pub fn get_input(&mut self, number: u8, size: usize) -> Result<Vec<u8>, TransportError> {
+        let mut report = vec![0u8; size];
+        report[0] = number;
+        // SAFETY: `device` is open; the buffer is ours and passed with its size.
+        if unsafe { HidD_GetInputReport(self.device, report.as_mut_ptr().cast(), report.len() as u32) } == 0 { Err(last_error("read from the device")) } else { Ok(report) }
+    }
+
     /// Sends one report as it is, its leading byte included, padded to
     /// the size this device's reports have.
     pub fn write_report(&mut self, report: &[u8]) -> Result<(), TransportError> {
@@ -557,5 +565,124 @@ pub fn xbox_battery(place: u32) -> Option<u8> {
     unsafe {
         let mut battery: XINPUT_BATTERY_INFORMATION = std::mem::zeroed();
         (XInputGetBatteryInformation(place, BATTERY_DEVTYPE_GAMEPAD, &mut battery) == 0 && matches!(battery.BatteryType, BATTERY_TYPE_ALKALINE | BATTERY_TYPE_NIMH)).then_some(battery.BatteryLevel)
+    }
+}
+
+/// The paths of present devices that offer one kind of door (a device
+/// interface class, by its id) and whose path has `inside` in it,
+/// whatever the case. Nothing is opened.
+pub fn doors(class: u128, inside: &str) -> Vec<String> {
+    let class = windows_sys::core::GUID::from_u128(class);
+    let inside = inside.to_ascii_lowercase();
+    paths_of(&class, |path| path.to_ascii_lowercase().contains(&inside), false)
+}
+
+/// A driver's own door, held open by this program alone: it is told
+/// things and asked things with numbered messages (DeviceIoControl), and
+/// one of those messages can be left waiting for the driver's next word.
+pub struct Door {
+    handle: HANDLE,
+    /// The message left waiting: its state, its event, and where the answer lands.
+    waiting: Box<OVERLAPPED>,
+    event: HANDLE,
+    answer: Box<[u8; 0x200]>,
+    pending: bool,
+}
+
+// SAFETY: the handles are this struct's own, and it is used by one thread at a time.
+unsafe impl Send for Door {}
+
+impl Door {
+    /// Opens it for this program alone: anyone else who has it open, or wants it, is refused.
+    pub fn open(path: &str) -> std::io::Result<Door> {
+        let wide_path = wide(path);
+        // SAFETY: a zero-ended path that outlives the call; the handle and the event are closed when this is dropped.
+        unsafe {
+            let handle = CreateFileW(wide_path.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_OVERLAPPED, std::ptr::null_mut());
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(std::io::Error::last_os_error());
+            }
+            let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+            if event.is_null() {
+                let error = std::io::Error::last_os_error();
+                CloseHandle(handle);
+                return Err(error);
+            }
+            Ok(Door { handle, waiting: Box::new(std::mem::zeroed()), event, answer: Box::new([0; 0x200]), pending: false })
+        }
+    }
+
+    /// One message and its answer, waited for up to two seconds. Says how many bytes came back.
+    pub fn ask(&self, code: u32, told: &[u8], answer: &mut [u8]) -> std::io::Result<usize> {
+        // SAFETY: the buffers outlive the call, which is waited for (or given up and waited out) before they are let go.
+        unsafe {
+            let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+            if event.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut state: OVERLAPPED = std::mem::zeroed();
+            state.hEvent = event;
+            let mut count = 0u32;
+            let (told_at, answer_at) = (if told.is_empty() { std::ptr::null() } else { told.as_ptr().cast() }, if answer.is_empty() { std::ptr::null_mut() } else { answer.as_mut_ptr().cast() });
+            let mut went = windows_sys::Win32::System::IO::DeviceIoControl(self.handle, code, told_at, told.len() as u32, answer_at, answer.len() as u32, std::ptr::null_mut(), &mut state) != 0;
+            let mut error = std::io::Error::last_os_error();
+            if !went && error.raw_os_error() == Some(ERROR_IO_PENDING as i32) {
+                went = GetOverlappedResultEx(self.handle, &state, &mut count, 2_000, 0) != 0;
+                if !went {
+                    error = std::io::Error::last_os_error();
+                    // Given up on: taken back, and waited out, so that nothing is written into the buffers later.
+                    CancelIoEx(self.handle, &state);
+                    GetOverlappedResultEx(self.handle, &state, &mut count, 2_000, 0);
+                }
+            } else if went {
+                GetOverlappedResultEx(self.handle, &state, &mut count, 0, 0);
+            }
+            CloseHandle(event);
+            if went { Ok(count as usize) } else { Err(error) }
+        }
+    }
+
+    /// The driver's next word to a message left waiting (`code`), waited
+    /// for up to `wait_ms`. `None` when nothing came in that time: the
+    /// message stays waiting, so nothing said in between is lost.
+    pub fn next(&mut self, code: u32, size: usize, wait_ms: u32) -> std::io::Result<Option<Vec<u8>>> {
+        let size = size.min(self.answer.len());
+        // SAFETY: the state and the answer's room are boxed, so they stay where they are while the message waits; both are let go only after it is taken back (see Drop).
+        unsafe {
+            if !self.pending {
+                *self.waiting = std::mem::zeroed();
+                self.waiting.hEvent = self.event;
+                if windows_sys::Win32::System::IO::DeviceIoControl(self.handle, code, std::ptr::null(), 0, self.answer.as_mut_ptr().cast(), size as u32, std::ptr::null_mut(), &mut *self.waiting) == 0 {
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                        return Err(error);
+                    }
+                }
+                self.pending = true;
+            }
+            let mut count = 0u32;
+            if GetOverlappedResultEx(self.handle, &*self.waiting, &mut count, wait_ms, 0) == 0 {
+                let error = std::io::Error::last_os_error();
+                // Still waiting (Windows says "incomplete" or "timed out"): not an error.
+                return if matches!(error.raw_os_error(), Some(996 | 258)) { Ok(None) } else { Err(error) };
+            }
+            self.pending = false;
+            Ok(Some(self.answer[..(count as usize).min(size)].to_vec()))
+        }
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        // SAFETY: the message left waiting is taken back and waited out before its room is freed; then both handles are closed.
+        unsafe {
+            if self.pending {
+                let mut count = 0u32;
+                CancelIoEx(self.handle, &*self.waiting);
+                GetOverlappedResultEx(self.handle, &*self.waiting, &mut count, 2_000, 0);
+            }
+            CloseHandle(self.event);
+            CloseHandle(self.handle);
+        }
     }
 }

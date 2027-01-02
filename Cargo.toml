@@ -4,15 +4,37 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "1.6.3"
+version = "1.11.1"
 edition = "2024"
 publish = false
 
 # Small programs: the engine is meant to sit in the tray all day.
+# Release builds. Breakerbox's own code is built in many pieces at once,
+# so every processor core helps (the program's own crate, the largest by
+# far, used to be built by one core alone). And the whole program is no
+# longer optimized a second time as one (link-time optimization over
+# every library, at every build): each crate is still fully optimized
+# by itself. Measured on the user's PC, rebuilding all of Breakerbox's
+# own crates: 4 min before, 2 min 26 s with the pieces alone, 27 s with
+# both. The libraries, and the parts that work on every sample of sound
+# or dot of a picture, are built in one piece as before.
+# To go back, should the program ever prove slower: lto = "thin".
 [profile.release]
-lto = "thin"
-codegen-units = 1
+lto = false
+codegen-units = 16
 strip = true
+
+[profile.release.package."*"]
+codegen-units = 1
+
+[profile.release.package.breakerbox-audio]
+codegen-units = 1
+
+[profile.release.package.breakerbox-camera]
+codegen-units = 1
+
+[profile.release.package.breakerbox-vcam]
+codegen-units = 1
 
 # Development builds: our own code builds fast, the libraries run fast.
 [profile.dev]

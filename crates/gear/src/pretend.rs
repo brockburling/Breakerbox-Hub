@@ -104,6 +104,10 @@ impl Bench {
     pub fn gives(&self, report: &[u8]) {
         self.held().gives = Some(report.to_vec());
     }
+    /// Another program shows a color of its own.
+    pub fn paint(&self, color: [u8; 3]) {
+        self.held().shown.fill(color);
+    }
     pub fn features(&self) -> Vec<Vec<u8>> {
         self.held().features.clone()
     }
@@ -159,7 +163,13 @@ impl Wire for Cable {
                 match (report[2], report[3] >> 4) {
                     (0, 0) if report[4..6] == [0x80, 0x70] && zones > 0 => said[4] = 5,
                     (5, 0) => said[4] = zones,
-                    (5, 3) => {
+                    // Three looks a zone; the steady color is the last of them.
+                    (5, 1) => (said[4], said[7]) = (report[4], 3),
+                    (5, 2) if report[5] == 2 => said[7] = 1,
+                    (5, 14) => said[4..7].copy_from_slice(&state.shown[usize::from(report[4])]),
+                    (5, 8) => state.own_look = report[4] == 0,
+                    // As the G502 HERO does: a color is taken, and shown only once the PC has the lights.
+                    (5, 3) if !state.own_look && report[5] == 2 => {
                         let zone = usize::from(report[4]);
                         state.shown[zone] = [report[6], report[7], report[8]];
                     }

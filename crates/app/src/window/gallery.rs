@@ -79,7 +79,7 @@ impl Panel {
             self.picked = None;
         }
         if !lights.off && (lights.effect != LightEffect::Steady || breakerbox_cooling::layers::moving(&crate::engine::layers_of(lights))) {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            super::lively(ui.ctx(), Duration::from_millis(33));
         }
         if self.shots.is_none() {
             crate::engine::heed(lights);

@@ -89,7 +89,7 @@ enum Lit {
 /// or a tick for whether it goes there at all. Nothing is drawn while
 /// Breakerbox's own devices are off or there are no channels.
 pub(super) fn mixer(ui: &mut egui::Ui, l: &Look, set: &mut Set, now: &Now) {
-    if !set.own_devices || set.channels.is_empty() {
+    if !set.channels_on || set.channels.is_empty() {
         return;
     }
     // The widths of the four columns.
@@ -323,6 +323,9 @@ pub(super) fn card(ui: &mut egui::Ui, l: &Look, set: &mut Set, now: &Now, new_na
             ui.horizontal(|ui| {
                 super::heading_icon(ui, l, super::HeadingIcon::Speaker);
                 ui.label(RichText::new("Channels").font(look::heading(l.text_size * 1.2)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(now.usbip, |ui| super::voice::switch(ui, l, &mut set.channels_on));
+                });
             });
             ui.label(RichText::new("Separate volume and effects for your game, voice chat, music and more.").color(l.dim));
             // Without the driver there is nothing to set up yet: the microphone's card says what to get.
@@ -330,9 +333,7 @@ pub(super) fn card(ui: &mut egui::Ui, l: &Look, set: &mut Set, now: &Now, new_na
                 return;
             }
             // Only when there is something to do or wait for: which microphone to pick is said on the Mic out card.
-            if !set.on {
-                ui.label(RichText::new("Turn on your microphone to use channels.").color(l.dim));
-            } else if !now.own_running {
+            if set.channels_on && !now.own_running {
                 ui.label(RichText::new("Starting…").color(l.dim));
             }
             if now.ears_breaks > 0 {
@@ -748,7 +749,7 @@ pub(super) fn soundboard(ui: &mut egui::Ui, l: &Look, set: &mut Set, now: &Now) 
             if let Some(through) = now.playing_at.iter().filter(|(has, _)| *has == place).map(|(_, through)| *through).reduce(f32::max) {
                 let line = egui::Rect::from_min_size(egui::pos2(tile.left() + 4.0, tile.bottom() - 4.0), Vec2::new(((tile.width() - 4.0) * through).round(), 4.0));
                 ui.painter().rect_filled(line, look::radius(2.0), tint);
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                super::lively(ui.ctx(), std::time::Duration::from_millis(33));
             }
             if response.clicked() && now.running {
                 did.play = Some(place);

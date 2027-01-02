@@ -28,9 +28,47 @@ pub fn among(every: &[Service]) -> Vec<Other> {
         .collect()
 }
 
-/// The lighting services this PC has. Only looks.
+/// Windows' own lighting (Settings > Personalization > Dynamic
+/// Lighting), listed beside the makers' services under this name.
+pub const DYNAMIC: &str = "windows-dynamic-lighting";
+
+/// Where Windows keeps this user's choice: one switch for all of it.
+#[cfg(windows)]
+fn dynamic_key() -> breakerbox_install::Key {
+    breakerbox_install::Key { hive: breakerbox_install::Hive::CurrentUser, path: r"Software\Microsoft\Lighting".into() }
+}
+#[cfg(windows)]
+const DYNAMIC_ON: &str = "AmbientLightingEnabled";
+
+/// Windows' own lighting, on a PC where Windows has had a device to
+/// light. On unless it has been switched off.
+#[cfg(windows)]
+fn dynamic() -> Option<Other> {
+    let key = dynamic_key();
+    let used = !crate::guard::keys_in(&format!(r"{}\Devices", key.path)).is_empty();
+    used.then(|| Other { name: DYNAMIC.into(), title: "Dynamic Lighting".into(), maker: "Windows", running: key.number(DYNAMIC_ON) != Some(0) })
+}
+#[cfg(not(windows))]
+fn dynamic() -> Option<Other> {
+    None
+}
+
+/// The switch itself, as the one in Windows' settings. This user's own: no permission needed.
+#[cfg(windows)]
+fn set_dynamic(on: bool) -> std::io::Result<()> {
+    crate::log::say("lights", &format!("Windows' Dynamic Lighting switched {}", if on { "on" } else { "off" }));
+    dynamic_key().set_number(DYNAMIC_ON, u32::from(on))
+}
+#[cfg(not(windows))]
+fn set_dynamic(_: bool) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// The lighting services this PC has, and Windows' own lighting. Only looks.
 pub fn look() -> Vec<Other> {
-    services::all().map(|every| among(&every)).unwrap_or_default()
+    let mut all = services::all().map(|every| among(&every)).unwrap_or_default();
+    all.extend(dynamic());
+    all
 }
 
 /// Which of the services asked for may be stopped or started here: only
@@ -43,6 +81,12 @@ pub fn allowed(every: &[Service], asked: &[String]) -> Vec<String> {
 /// Stops or starts the lighting services named. Needs Windows'
 /// permission.
 pub fn act(stop: bool, asked: &[String]) -> std::io::Result<()> {
+    if asked.iter().any(|name| name == DYNAMIC) {
+        set_dynamic(!stop)?;
+    }
+    if asked.iter().all(|name| name == DYNAMIC) {
+        return Ok(());
+    }
     let limit = std::time::Duration::from_secs(30);
     let every = services::all()?;
     for name in allowed(&every, asked) {
@@ -65,7 +109,7 @@ pub fn act(stop: bool, asked: &[String]) -> std::io::Result<()> {
 /// that Windows asks the user about.
 pub fn ask(stop: bool, names: &[String]) -> Result<(), String> {
     let word = if stop { "stopped" } else { "started" };
-    if breakerbox_install::is_elevated() {
+    if breakerbox_install::is_elevated() || names.iter().all(|name| name == DYNAMIC) {
         return act(stop, names).map_err(|err| format!("Couldn't be {word}: {err}."));
     }
     // A service's name has no spaces or quotes worth guarding against
@@ -131,6 +175,18 @@ mod tests {
 
     fn service(name: &str, title: &str, program: &str, running: bool) -> Service {
         Service { name: name.into(), title: title.into(), program: program.into(), running }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "reads this PC's Dynamic Lighting switch, changing nothing"]
+    fn dynamic_lighting_on_this_pc() {
+        let key = dynamic_key();
+        println!("DYNAMIC {:?} value {:?}", dynamic(), key.number(DYNAMIC_ON));
+        for device in crate::guard::keys_in(&format!(r"{}\Devices", key.path)) {
+            let one = breakerbox_install::Key { path: format!(r"{}\Devices\{device}", key.path), ..key.clone() };
+            println!("DYNAMIC device {device}: {:?}", one.number(DYNAMIC_ON));
+        }
     }
 
     fn this_pc() -> Vec<Service> {

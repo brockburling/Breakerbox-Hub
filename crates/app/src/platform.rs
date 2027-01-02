@@ -429,6 +429,34 @@ pub fn never_slowed_down() {
     }
 }
 
+/// Breakerbox goes a step ahead of ordinary programs while the processor
+/// is full, and its window (the thread this is called on) two more: it
+/// does little, but what it does is fans, sound and a window to click
+/// in. Sound has a place of its own far ahead of this
+/// (`breakerbox_audio::sound_thread`). Programs it starts don't inherit it.
+pub fn ahead_of_others() {
+    use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentThread, SetPriorityClass, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+    // SAFETY: about this program and this thread only.
+    unsafe {
+        SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
+/// Windows' counts of the time the whole processor has been idle, and of all its time.
+pub fn processor_time() -> (u64, u64) {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
+    let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 3];
+    let [idle, kernel, user] = &mut times;
+    // SAFETY: Windows fills in the three it is given.
+    if unsafe { GetSystemTimes(idle, kernel, user) } == 0 {
+        return (0, 0);
+    }
+    let whole = |time: &FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    // (The time in Windows' core counts the idle time too.)
+    (whole(&times[0]), whole(&times[1]) + whole(&times[2]))
+}
+
 /// Asks Windows to start Breakerbox again, quietly in the tray, if it
 /// crashes or stops answering. Windows does that for a program that had
 /// been running for a minute or more. Restarts after updates and reboots
@@ -743,6 +771,28 @@ mod tests {
     }
 
     #[test]
+    fn the_programs_threads_are_counted_by_their_names() {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let busy = std::thread::Builder::new()
+            .name("busy for a test".into())
+            .spawn(move || {
+                let began = std::time::Instant::now();
+                let mut sum = 0u64;
+                while began.elapsed() < std::time::Duration::from_millis(1300) {
+                    sum = std::hint::black_box(sum.wrapping_add(1));
+                }
+                let _ = stopped.recv();
+            })
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let all = own_threads();
+        drop(stop);
+        busy.join().unwrap();
+        assert!(all.iter().any(|(name, seconds)| name == "busy for a test" && *seconds >= 1), "{all:?}");
+        assert!(all.windows(2).all(|pair| pair[0].1 >= pair[1].1), "the busiest first: {all:?}");
+    }
+
+    #[test]
     fn instances_with_other_names_dont_meet() {
         let first = only_instance("unit-one", Ask::Show).unwrap();
         let other = only_instance("unit-two", Ask::Quit);
@@ -772,6 +822,75 @@ pub fn own_use() -> Option<(u64, u64)> {
         let ticks = |time: &FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
         Some((memory.WorkingSetSize as u64 / 1_048_576, (ticks(&times[2]) + ticks(&times[3])) / 10_000_000))
     }
+}
+
+/// The processor time the calling thread has had so far, in seconds.
+pub fn own_thread_time() -> f64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    // SAFETY: four times of Windows' own kind are filled in for this thread; nothing is kept.
+    unsafe {
+        let mut times: [FILETIME; 4] = std::mem::zeroed();
+        let [made, ended, kernel, user] = &mut times;
+        if GetThreadTimes(GetCurrentThread(), made, ended, kernel, user) == 0 {
+            return 0.0;
+        }
+        let seconds = |time: &FILETIME| ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)) as f64 / 10_000_000.0;
+        seconds(&times[2]) + seconds(&times[3])
+    }
+}
+
+/// The processor time each of this program's threads has had so far, in
+/// seconds, by the thread's name, the most first. Threads of one name are
+/// counted together, and ones without a name as "other". Only threads
+/// still running are seen. For the log: it says where the work goes.
+pub fn own_threads() -> Vec<(String, u64)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetThreadDescription, GetThreadTimes, OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
+    let mut by_name: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    // SAFETY: Windows' own list of threads, read entry by entry into a
+    // struct of the size it is told; every handle opened is closed, and
+    // the name Windows lends is copied and given back.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Vec::new();
+        }
+        let own = GetCurrentProcessId();
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut more = Thread32First(snapshot, &mut entry) != 0;
+        while more {
+            if entry.th32OwnerProcessID == own {
+                let thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, entry.th32ThreadID);
+                if !thread.is_null() {
+                    let mut times: [FILETIME; 4] = std::mem::zeroed();
+                    let [made, ended, kernel, user] = &mut times;
+                    if GetThreadTimes(thread, made, ended, kernel, user) != 0 {
+                        let ticks = |time: &FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+                        let mut named: windows_sys::core::PWSTR = std::ptr::null_mut();
+                        let mut name = String::new();
+                        if GetThreadDescription(thread, &mut named) >= 0 && !named.is_null() {
+                            let long = (0..256).take_while(|at| *named.add(*at) != 0).count();
+                            name = String::from_utf16_lossy(std::slice::from_raw_parts(named, long));
+                            LocalFree(named.cast());
+                        }
+                        if name.is_empty() {
+                            name = "other".to_string();
+                        }
+                        *by_name.entry(name).or_default() += ticks(&times[2]) + ticks(&times[3]);
+                    }
+                    CloseHandle(thread);
+                }
+            }
+            more = Thread32Next(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+    let mut all: Vec<(String, u64)> = by_name.into_iter().map(|(name, ticks)| (name, ticks / 10_000_000)).collect();
+    all.sort_by_key(|(_, seconds)| std::cmp::Reverse(*seconds));
+    all
 }
 
 /// How much memory the PC has, in whole gigabytes.

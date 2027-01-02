@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 struct Picture(Option<egui::TextureHandle>, Instant);
 
 /// An app's own icon in `square`, or its first letter where there is none yet.
-fn icon(ui: &egui::Ui, square: Rect, program: &str, tint: Color32, strong: bool) {
+pub(super) fn icon(ui: &egui::Ui, square: Rect, program: &str, tint: Color32, strong: bool) {
     let id = egui::Id::new(("app icon", program.to_lowercase()));
     let has: Option<Picture> = ui.data(|data| data.get_temp(id));
     // One that isn't kept yet is looked for again every few seconds.
@@ -143,6 +143,10 @@ fn add_app(ui: &mut egui::Ui, l: &Look, channel: &Channel, now: &Now, tint: Colo
             }
             if listed.is_empty() {
                 ui.label(RichText::new("No open app matches.").color(l.dim));
+            }
+            // Only open apps can be listed: said where someone ends up looking for one that is missing.
+            if asked.is_empty() {
+                ui.label(RichText::new("Missing an app? Open the app first, or type its name above.").color(l.dim));
             }
         });
         if !asked.is_empty() {

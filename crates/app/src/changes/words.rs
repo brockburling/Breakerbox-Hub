@@ -176,7 +176,8 @@ fn one(area: &str, op: &Op, with: &Value) -> (String, As) {
     let plain = |what: &str, how: As| (what.to_string(), how);
     let last = parts.last().copied().unwrap_or_default();
     match (area, parts.as_slice()) {
-        ("micout.json", ["on"]) => plain("Microphone and channels", As::OnOff),
+        ("micout.json", ["on"]) => plain("Your microphone", As::OnOff),
+        ("micout.json", ["channels_on"]) => plain("Channels", As::OnOff),
         ("micout.json", ["mic"]) => plain("Microphone", As::Hidden),
         ("micout.json", ["level"]) => plain("Microphone volume", As::Percent),
         ("micout.json", ["muted"]) => plain("Microphone mute", As::OnOff),

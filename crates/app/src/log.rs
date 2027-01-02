@@ -184,6 +184,19 @@ pub fn latest(dir: &Path, most: usize) -> Vec<String> {
 /// and already while it hangs.
 pub struct Span(Option<u64>);
 
+/// How many times the window was drawn since the start, and how long
+/// that took in all: for the line about Breakerbox's own use.
+static DRAWN: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
+pub fn drawn(took: Duration) {
+    DRAWN[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    DRAWN[1].fetch_add(took.as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn drawings() -> (u64, f64) {
+    (DRAWN[0].load(std::sync::atomic::Ordering::Relaxed), DRAWN[1].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1_000_000.0)
+}
+
 /// Begins doing `what`, which should take no longer than `limit`.
 pub fn doing(what: &str, limit: Duration) -> Span {
     let Some(watch) = WATCH.get() else { return Span(None) };
@@ -228,6 +241,7 @@ fn watch() {
     let Some(watch) = WATCH.get() else { return };
     let began = Instant::now();
     let (mut hour, mut quiet) = (0, 0u8);
+    let mut early_said = false;
     loop {
         let hanging: Vec<String> = {
             let mut doing = held(&watch.doing);
@@ -254,11 +268,17 @@ fn watch() {
             say("hanging", &line);
         }
         // Once an hour: how much of the PC Breakerbox itself is using.
+        // (And once ten minutes in, so that a short run says something too.)
         let hours = began.elapsed().as_secs() / 3600;
-        if hours > hour {
+        let early = !early_said && began.elapsed() >= Duration::from_secs(600);
+        if hours > hour || early {
             hour = hours;
+            early_said = true;
             if let Some((megabytes, seconds)) = crate::platform::own_use() {
-                say("use", &format!("running {hours} h, memory {megabytes} MB, processor time {seconds} s in all"));
+                let long = if hours == 0 { format!("{} min", began.elapsed().as_secs() / 60) } else { format!("{hours} h") };
+                // Where the work went: the threads that had a whole second or more, the busiest first.
+                let most: Vec<String> = crate::platform::own_threads().into_iter().filter(|(_, seconds)| *seconds > 0).take(8).map(|(name, seconds)| format!("{name} {seconds} s")).collect();
+                say("use", &format!("running {long}, memory {megabytes} MB, processor time {seconds} s in all{}", if most.is_empty() { String::new() } else { format!(" ({}; window drawn {} times, {:.0} s)", most.join(", "), drawings().0, drawings().1) }));
             }
         }
         std::thread::sleep(Duration::from_secs(2));

@@ -37,6 +37,8 @@ breakerbox-install = { path = "../install" }
 breakerbox-look = { path = "../look" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Opens the archive Razer Synapse exports a profile as (the keypad page reads one in).
+miniz_oxide = "0.8.9"
 # The window's own loop (see `window/quiet.rs`): the one eframe brings.
 winit = { version = "=0.30.13", default-features = false }
 eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts"] }
@@ -50,7 +52,7 @@ ab_glyph = "0.2"
 epaint_default_fonts = "=0.33.3"
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Networking_WinHttp", "Win32_UI_Shell", "Win32_Media", "Win32_Media_Audio", "Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Recovery", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Win32_Security", "Win32_Security_Authorization", "Win32_UI_Controls_Dialogs"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Wdk_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_Networking_WinHttp", "Win32_UI_Shell", "Win32_Media", "Win32_Media_Audio", "Win32_System_Memory", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Recovery", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Win32_Security", "Win32_Security_Authorization", "Win32_UI_Controls_Dialogs"] }
 
 # The screen by way of the graphics card, for lights that follow the screen (the same crate the camera and sound use).
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi"] }

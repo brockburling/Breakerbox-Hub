@@ -263,6 +263,17 @@ fn message(mark: u8, class: u8, command: u8, length: u8, data: &[u8]) -> Vec<u8>
 /// Hyperflux, the Chroma Mug Holder and the Charging Pad Chroma.
 const BY_PROGRAM_ONLY: [u16; 3] = [0x0068, 0x0F07, 0x0F26];
 /// The mode a device is in by itself, and the one in which it waits for its maker's app to say what its keys do.
+/// Set while Breakerbox runs a keypad's keys (see `razer_keys`): the keypad is then left in the app's mode on purpose.
+pub static KEYS_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Puts a keypad in the mode in which its keys go through Razer's
+/// driver (`taken`), or back in its own. Says whether the keypad agreed.
+pub fn keys_mode(wire: &mut dyn Wire, product: u16, taken: bool) -> bool {
+    let Some(row) = KNOWN.iter().find(|row| row.0 == product) else { return false };
+    KEYS_TAKEN.store(taken, std::sync::atomic::Ordering::Relaxed);
+    answered(wire, row.6, 0x00, 0x04, 0x02, &[if taken { PROGRAM_MODE } else { OWN_MODE }, 0]).is_some_and(|(status, _)| status == 2)
+}
+
 const OWN_MODE: u8 = 0;
 const PROGRAM_MODE: u8 = 3;
 /// How often it is looked at which mode a device is in, in thousandths of a second.
@@ -549,6 +560,10 @@ impl Razer {
             if first {
                 let _ = self.say(0x00, 0x04, 0x02, &[PROGRAM_MODE, 0]);
             }
+            return;
+        }
+        // While Breakerbox itself runs the keypad's keys through Razer's driver, the app's mode is the one wanted.
+        if KEYS_TAKEN.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         // Only a clear answer counts: done, to this very question, saying the app's mode.

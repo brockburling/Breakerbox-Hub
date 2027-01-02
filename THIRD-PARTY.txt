@@ -26,6 +26,6 @@ Not included, used if you have them
 - AMD's Ryzen Master Monitoring SDK, NVIDIA's video effects and driver, and any VST3 plugins you install.
 
 Learned from
-How many devices are spoken to is known thanks to these open projects. Breakerbox Hub's code is its own: OpenRGB, OpenLinkHub, liquidctl, Fan Control's CorsairLink plugin, Solaar, libratbag, OpenRazer, HeadsetControl, QMK, elgato-streamdeck, the Linux kernel's controller driver, LibreHardwareMonitor, EarTrumpet and SoundSwitch.
+How many devices are spoken to is known thanks to these open projects. Breakerbox Hub's code is its own: OpenRGB, OpenLinkHub, liquidctl, Fan Control's CorsairLink plugin, Solaar, libratbag, OpenRazer, HeadsetControl, QMK, elgato-streamdeck, the Linux kernel's controller driver, LibreHardwareMonitor, EarTrumpet and SoundSwitch. How Razer's own keypad driver is asked to hold keys back is known from UnSynapsed (MIT). How a fifine AM8 Pro's lights are set is known from FIFINE Lite (GPL-3.0). Where a Redragon M908 keeps its settings is known from mouse_m908 (GPL-3.0). Further ways to light a G502 HERO are known from logirgb's notes (MIT).
 
 Corsair, iCUE, Logitech, G HUB, Elgato, Wave Link, Camera Hub, NVIDIA, AMD, ASRock and other names belong to their owners. Breakerbox Hub isn't made, checked or supported by any of them.

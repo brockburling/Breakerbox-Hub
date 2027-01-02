@@ -114,7 +114,7 @@ impl CardFans {
         let now: Arc<Mutex<CardFansNow>> = Arc::default();
         let (asks, asked) = std::sync::mpsc::channel::<Kept>();
         let told = now.clone();
-        let thread = std::thread::spawn(move || real::run(dir, told, asked));
+        let thread = std::thread::Builder::new().name("card fans".into()).spawn(move || real::run(dir, told, asked)).expect("a thread for the graphics card's fans");
         CardFans { now, asks: Some(asks), thread: Some(thread) }
     }
 

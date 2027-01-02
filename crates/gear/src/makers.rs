@@ -550,6 +550,8 @@ pub struct Made {
     board: (u8, u8),
     /// Roccat's keyboards: whether lengths are said high byte first.
     high_first: bool,
+    /// Redragon's M908, which keeps its color: where it was last put, and which.
+    kept: Option<(u16, [u8; 3])>,
 }
 
 /// Lights on a header that says nothing about what hangs on it.
@@ -614,7 +616,7 @@ fn corsair_new_spot(light: usize) -> (f32, f32) {
 impl Made {
     pub fn new(vid: u16, pid: u16, sizes: (usize, usize), wire: Box<dyn Wire>, other: Option<Box<dyn Wire>>) -> Result<Made, String> {
         let row = KNOWN.iter().find(|row| (row.0, row.1) == (vid, pid)).ok_or("not a device Breakerbox knows")?;
-        let mut made = Made { wire, other, row, talk: row.6, spots: Vec::new(), sizes, door: 0x22, board: (0, 0), high_first: false };
+        let mut made = Made { wire, other, row, talk: row.6, spots: Vec::new(), sizes, door: 0x22, board: (0, 0), high_first: false, kept: None };
         made.ready()?;
         made.spots = match made.talk {
             Aerox3 | Aerox5 | AeroxAir(_) => vec![(0.5, 0.0), (0.5, 0.5), (0.5, 1.0)],
@@ -1277,6 +1279,22 @@ impl Lit for Made {
             bytes[0x38..0x3C].copy_from_slice(&[0x40, red, blue, green]);
             return self.wire.set_feature(&bytes);
         }
+        if (self.row.0, self.row.1) == (crate::redragon::VENDOR, crate::redragon::M908) {
+            // Its settings page goes by the same door, and the color of the
+            // profile in use is the one that is seen.
+            let _turn = crate::redragon::turn();
+            let (at, color) = (crate::redragon::light_at(self.wire.as_mut()), colors.first().copied().unwrap_or_default());
+            if self.kept == Some((at, color)) {
+                return Ok(());
+            }
+            let [low, high] = at.to_le_bytes();
+            let mut bytes = padded(16, &[0x02, 0xF3, low, high, 6]);
+            // The color, then: lit, no speed, steady.
+            bytes[8..14].copy_from_slice(&[color[0], color[1], color[2], 1, 0, 2]);
+            self.tell(vec![Feature(bytes), Feature(padded(16, &[0x02, 0xF1, 0x02, 0x04]))])?;
+            self.kept = Some((at, color));
+            return Ok(());
+        }
         self.tell(self.look(colors))
     }
 
@@ -1299,6 +1317,8 @@ impl Lit for Made {
             // These go back to their own look when they hear nothing.
             KINGSTON | HP => Some(100),
             CORSAIR => Some(25_000),
+            // (Only looked at, unless it has gone to another profile.)
+            REDRAGON if self.row.1 == crate::redragon::M908 => Some(5_000),
             _ => None,
         }
     }

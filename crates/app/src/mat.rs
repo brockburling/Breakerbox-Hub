@@ -34,6 +34,12 @@ impl Channel for Parts {
         }
         Ok(None)
     }
+    fn clear(&mut self) {
+        self.0.flush();
+        if let Some(short) = &mut self.1 {
+            short.flush();
+        }
+    }
 }
 
 /// The HID++ parts of a Logitech receiver or mouse, where one of that

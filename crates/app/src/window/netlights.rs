@@ -22,7 +22,7 @@ impl Default for Shown {
 /// What a light is, in a few words under its name.
 fn says(light: &Light) -> String {
     match light.sort {
-        Sort::Wled => format!("WLED · {} · {} lights", light.address, light.count),
+        Sort::Wled => format!("WLED · {} · {} light{}", light.address, light.count, if light.count == 1 { "" } else { "s" }),
         Sort::Govee => format!("Govee · {}", light.address),
         Sort::Hue => format!("Philips Hue room · bridge at {}", light.address),
     }
@@ -75,7 +75,7 @@ impl Panel {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.label(RichText::new("Lights on your home network").font(look::heading(l.text_size * 1.3)));
             ui.horizontal(|ui| {
-                ui.label("Light them with Breakerbox");
+                ui.label("Light these with Breakerbox");
                 ui.add_space(8.0);
                 super::voice::switch(ui, l, &mut set.on);
             });

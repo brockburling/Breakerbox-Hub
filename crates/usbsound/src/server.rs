@@ -31,8 +31,9 @@ enum Sound {
 }
 
 /// A stream this far behind its clock starts its clock afresh instead
-/// of catching up.
-const TOO_LATE: Duration = Duration::from_millis(20);
+/// of catching up. A full processor can hold the driver's side up for
+/// some hundredths of a second: caught up with, that much sound isn't lost.
+const TOO_LATE: Duration = Duration::from_millis(80);
 
 /// What the server has seen of one device, for the trial's notes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,6 +50,11 @@ pub struct Seen {
     pub waiting_most: u32,
     /// The latest an answer ever left, in microseconds.
     pub late_most_us: u64,
+    /// The same, split by whose doing it was, in microseconds: this side
+    /// woken late, this side held up writing, and the PC's side asking late.
+    pub woken_late_us: u64,
+    pub write_most_us: u64,
+    pub asked_late_us: u64,
     /// Times the stream's clock was started (once per recording, if all is well).
     pub starts: u32,
 }
@@ -344,8 +350,13 @@ fn pace(device: &Held, out: &Mutex<TcpStream>, waiting: &Waiting) {
             _ => (now, true),
         };
         let ends = begins + Duration::from_millis(1) * packets;
-        if let Some(wait) = ends.checked_duration_since(Instant::now()) {
-            std::thread::sleep(wait);
+        let (mut woken, mut asked) = (Duration::ZERO, Duration::ZERO);
+        match ends.checked_duration_since(Instant::now()) {
+            Some(wait) => {
+                std::thread::sleep(wait);
+                woken = ends.elapsed();
+            }
+            None => asked = ends.elapsed(),
         }
         let mut queue = held(&waiting.queue);
         // Unlinked while this waited: its time isn't counted.
@@ -373,7 +384,9 @@ fn pace(device: &Held, out: &Mutex<TcpStream>, waiting: &Waiting) {
             bytes.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
         }
         let late = Instant::now().saturating_duration_since(ends);
+        let writing = Instant::now();
         let sent = held(out).write_all(&wire::submit_reply(submit.seq, 0, submit.length, &bytes, &slots));
+        let writing = writing.elapsed();
         drop(queue);
         if sent.is_err() {
             return;
@@ -383,6 +396,9 @@ fn pace(device: &Held, out: &Mutex<TcpStream>, waiting: &Waiting) {
         seen.answered += 1;
         seen.packets_at_a_time = packets;
         seen.late_most_us = seen.late_most_us.max(late.as_micros() as u64);
+        seen.woken_late_us = seen.woken_late_us.max(woken.as_micros() as u64);
+        seen.write_most_us = seen.write_most_us.max(writing.as_micros() as u64);
+        seen.asked_late_us = seen.asked_late_us.max(asked.as_micros() as u64);
         seen.starts += u32::from(fresh);
         debug_assert!(frames <= packets as usize * PACKET_FRAMES);
     }

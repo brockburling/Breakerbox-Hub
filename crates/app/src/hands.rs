@@ -79,7 +79,15 @@ impl Hands<'_> {
 
     fn set_one(&mut self, area: &str, now: &Value, new: &Value) -> Result<(), String> {
         match area {
-            "micout.json" => self.micout.change(parsed(new)?),
+            "micout.json" => {
+                crate::log::say("sound", "the next sound change comes from undo, redo, a profile or a restored backup");
+                let mut new = new.clone();
+                // From before the channels had a switch of their own.
+                if new.get("channels_on").is_none() {
+                    new["channels_on"] = new["on"].clone();
+                }
+                self.micout.change(parsed(&new)?);
+            }
             "cooling.json" => match self.engine.ask(Request::Settings { text: new.to_string() }) {
                 breakerbox_core::Reply::Error { message } => return Err(message),
                 _ => return Ok(()),
